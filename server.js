@@ -61,7 +61,23 @@ app.use((req, res, next) => {
   const cookieUser = getCookie(req, 'radio_user_id');
   const queryUser = req.query.user_id;
   const rawId = headerUser || cookieUser || queryUser;
-  req.userId = rawId ? parseInt(rawId, 10) || 1 : 1;
+  let userId = rawId ? parseInt(rawId, 10) : null;
+
+  if (!userId || isNaN(userId)) {
+    // Auto-create guest user for brand new visitor
+    const guest = statements.createGuestUser();
+    userId = guest.id;
+    res.setHeader('Set-Cookie', `radio_user_id=${userId}; Path=/; Max-Age=31536000; SameSite=Lax`);
+  } else {
+    const existing = statements.getUser(userId);
+    if (!existing) {
+      const guest = statements.createGuestUser();
+      userId = guest.id;
+      res.setHeader('Set-Cookie', `radio_user_id=${userId}; Path=/; Max-Age=31536000; SameSite=Lax`);
+    }
+  }
+
+  req.userId = userId;
 
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
@@ -153,6 +169,15 @@ app.get('/auth', async (req, res) => {
       avatarUrl: ghUser.avatar_url
     });
 
+    const prevUserId = parseInt(getCookie(req, 'radio_user_id'), 10);
+    if (prevUserId && prevUserId !== user.id) {
+      try {
+        statements.migrateUserData(prevUserId, user.id);
+      } catch (e) {
+        console.warn('Migration error:', e.message);
+      }
+    }
+
     res.setHeader('Set-Cookie', `radio_user_id=${user.id}; Path=/; Max-Age=2592000; SameSite=Lax`);
     res.redirect(`/?login_success=1&user_id=${user.id}`);
   } catch (err) {
@@ -191,13 +216,64 @@ app.post('/api/auth/dev-login', (req, res) => {
     displayName: username,
     avatarUrl: 'https://avatars.githubusercontent.com/u/583231?v=4'
   });
+  const prevUserId = parseInt(getCookie(req, 'radio_user_id'), 10);
+  if (prevUserId && prevUserId !== user.id) {
+    try {
+      statements.migrateUserData(prevUserId, user.id);
+    } catch (e) {}
+  }
   res.setHeader('Set-Cookie', `radio_user_id=${user.id}; Path=/; Max-Age=2592000; SameSite=Lax`);
   res.json({ success: true, user });
 });
 
 app.post('/api/auth/logout', (req, res) => {
-  res.setHeader('Set-Cookie', 'radio_user_id=1; Path=/; Max-Age=0; SameSite=Lax');
-  res.json({ success: true });
+  const guest = statements.createGuestUser();
+  res.setHeader('Set-Cookie', `radio_user_id=${guest.id}; Path=/; Max-Age=31536000; SameSite=Lax`);
+  res.json({ success: true, guestId: guest.id });
+});
+
+// MediaSession Artwork Endpoint
+app.get('/api/artwork', (req, res) => {
+  const size = parseInt(req.query.size, 10) || 512;
+  const svg = `
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="${size}" height="${size}">
+      <defs>
+        <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stop-color="#09090b" />
+          <stop offset="50%" stop-color="#18181b" />
+          <stop offset="100%" stop-color="#0f172a" />
+        </linearGradient>
+        <linearGradient id="disc" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stop-color="#38bdf8" />
+          <stop offset="50%" stop-color="#6366f1" />
+          <stop offset="100%" stop-color="#ec4899" />
+        </linearGradient>
+        <radialGradient id="groove" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stop-color="#000000" stop-opacity="0" />
+          <stop offset="70%" stop-color="#000000" stop-opacity="0.3" />
+          <stop offset="100%" stop-color="#000000" stop-opacity="0.8" />
+        </radialGradient>
+      </defs>
+      <rect width="512" height="512" rx="64" fill="url(#bg)" />
+      <circle cx="256" cy="256" r="180" fill="#121214" stroke="#27272a" stroke-width="4" />
+      <circle cx="256" cy="256" r="180" fill="url(#groove)" />
+      <circle cx="256" cy="256" r="150" fill="none" stroke="#27272a" stroke-width="1.5" stroke-dasharray="8 4" opacity="0.6" />
+      <circle cx="256" cy="256" r="120" fill="none" stroke="#27272a" stroke-width="1.5" stroke-dasharray="12 6" opacity="0.6" />
+      <circle cx="256" cy="256" r="90" fill="none" stroke="#27272a" stroke-width="1.5" opacity="0.6" />
+      <circle cx="256" cy="256" r="68" fill="url(#disc)" />
+      <circle cx="256" cy="256" r="14" fill="#09090b" stroke="#ffffff" stroke-width="3" />
+      <rect x="232" y="240" width="4" height="32" rx="2" fill="#ffffff" />
+      <rect x="240" y="232" width="4" height="48" rx="2" fill="#ffffff" />
+      <rect x="248" y="224" width="4" height="64" rx="2" fill="#ffffff" />
+      <rect x="256" y="220" width="4" height="72" rx="2" fill="#ffffff" />
+      <rect x="264" y="228" width="4" height="56" rx="2" fill="#ffffff" />
+      <rect x="272" y="236" width="4" height="40" rx="2" fill="#ffffff" />
+      <rect x="280" y="244" width="4" height="24" rx="2" fill="#ffffff" />
+    </svg>
+  `;
+  res.setHeader('Content-Type', 'image/svg+xml');
+  res.setHeader('Cache-Control', 'public, max-age=86400');
+  res.send(svg.trim());
 });
 
 // Stream audio with HTTP Range support
@@ -272,15 +348,20 @@ app.get('/api/stream', (req, res) => {
 });
 
 // Engine Status
-app.get('/api/status', (req, res) => {
-  res.json(engine.getStatus(req.userId));
+app.get('/api/status', async (req, res) => {
+  try {
+    const status = await engine.getStatus(req.userId);
+    res.json(status);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 // Engine Playback Controls
 app.post('/api/skip', async (req, res) => {
   try {
-    await engine.skip(false);
-    res.json(engine.getStatus(req.userId));
+    const status = await engine.skip(false, req.userId);
+    res.json(status);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -288,8 +369,8 @@ app.post('/api/skip', async (req, res) => {
 
 app.post('/api/prev', async (req, res) => {
   try {
-    await engine.prev();
-    res.json(engine.getStatus(req.userId));
+    const status = await engine.prev(req.userId);
+    res.json(status);
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -297,18 +378,18 @@ app.post('/api/prev', async (req, res) => {
 
 app.post('/api/ban', async (req, res) => {
   try {
-    await engine.skip(true);
-    res.json(engine.getStatus(req.userId));
+    const status = await engine.skip(true, req.userId);
+    res.json(status);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-app.post('/api/pin', (req, res) => {
+app.post('/api/pin', async (req, res) => {
   try {
     const { torrentId } = req.body || {};
-    engine.togglePinRelease(torrentId ? parseInt(torrentId, 10) : null);
-    res.json(engine.getStatus(req.userId));
+    const status = await engine.togglePinRelease(torrentId ? parseInt(torrentId, 10) : null, req.userId);
+    res.json(status);
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -318,32 +399,22 @@ app.post('/api/play', async (req, res) => {
   try {
     const { torrentId, filename, pin } = req.body || {};
     if (!torrentId) return res.status(400).json({ error: 'Missing torrentId' });
-    await engine.playSpecificTrack({
+    const status = await engine.playSpecificTrack({
       torrentId: parseInt(torrentId, 10),
       filename,
       pin: Boolean(pin)
-    });
-    res.json(engine.getStatus(req.userId));
+    }, req.userId);
+    res.json(status);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// Current Release Tracks Inspection
 // Current Release Tracks Inspection (Includes Magnet)
-app.get('/api/current/files', (req, res) => {
+app.get('/api/current/files', async (req, res) => {
   try {
-    const slot = engine.currentSlot;
-    if (!slot?.dbId) return res.json({ id: null, title: null, files: [] });
-    if (!slot?.dbId) return res.json({ id: null, title: null, magnet: null, files: [] });
-    const files = engine.getCurrentReleaseFiles();
-    const row = statements.getTorrentById.get(slot.dbId);
-    res.json({
-      id: slot.dbId,
-      title: slot.title,
-      magnet: row?.magnet || null,
-      files
-    });
+    const data = await engine.getCurrentReleaseFiles(req.userId);
+    res.json(data);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -368,11 +439,12 @@ app.get('/api/releases/:id/files', async (req, res) => {
 });
 
 // Filters & Constructor
-app.get('/api/filters', (req, res) => {
+app.get('/api/filters', async (req, res) => {
+  const status = await engine.getStatus(req.userId);
   res.json({
     genres: statements.getDistinctGenres(),
     years: statements.getDistinctYears(),
-    currentFilter: engine.currentFilter
+    currentFilter: status.currentFilter
   });
 });
 
@@ -397,7 +469,7 @@ app.post('/api/filter/count', (req, res) => {
 app.post('/api/filter', async (req, res) => {
   try {
     const { genreConstructor, genres, genre, genreMode, yearFrom, yearTo, year } = req.body || {};
-    await engine.setFilter({
+    const status = await engine.setFilter({
       genreConstructor,
       genres,
       genre,
@@ -405,8 +477,8 @@ app.post('/api/filter', async (req, res) => {
       yearFrom,
       yearTo,
       year
-    });
-    res.json(engine.getStatus(req.userId));
+    }, req.userId);
+    res.json(status);
   } catch (err) {
     res.status(400).json({ error: err.message });
   }

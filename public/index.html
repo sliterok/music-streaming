@@ -224,45 +224,79 @@
     }
     .waveform-bars-wrap {
       position: relative;
-      height: 52px;
+      height: 54px;
       margin-bottom: 0.35rem;
       cursor: pointer;
-      overflow: visible;
+      user-select: none;
+      overflow: hidden;
+      border-radius: 6px;
+      background: rgba(15, 23, 42, 0.45);
+      border: 1px solid rgba(255, 255, 255, 0.06);
+      touch-action: pan-y;
+    }
+    .waveform-track {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      will-change: transform;
+      transition: transform 0.05s ease-out;
     }
     .waveform-layer {
       position: absolute;
       inset: 0;
       display: flex;
       align-items: flex-end;
-      gap: 3px;
     }
     .waveform-layer.progress {
       pointer-events: none;
-      clip-path: inset(0 calc(100% - var(--play-pct, 0%)) 0 0);
-      transition: clip-path 0.05s linear;
+      clip-path: inset(0 100% 0 0);
+      transition: clip-path 0.04s linear;
     }
     .waveform-bar {
-      flex: 1;
-      min-width: 2px;
-      border-radius: 2px;
+      width: 2px;
+      margin-right: 1.5px;
+      border-radius: 1px;
+      flex-shrink: 0;
     }
     .waveform-layer.base .waveform-bar { background: #262633; }
-    .waveform-layer.base .waveform-bar.buffered { background: #0e7490; }
+    .waveform-layer.base .waveform-bar.buffered { background: #0284c7; }
     .waveform-layer.progress .waveform-bar {
-      background: linear-gradient(180deg, #38bdf8 0%, #0284c7 100%);
-      box-shadow: 0 0 6px rgba(56, 189, 248, 0.4);
+      background: linear-gradient(180deg, #38bdf8 0%, #818cf8 100%);
+      box-shadow: 0 0 5px rgba(56, 189, 248, 0.5);
     }
     .waveform-playhead {
       position: absolute;
-      top: -2px;
-      bottom: -2px;
+      top: -3px;
+      bottom: -3px;
       width: 2px;
       background: #38bdf8;
-      box-shadow: 0 0 8px #38bdf8;
-      left: var(--play-pct, 0%);
+      box-shadow: 0 0 8px #38bdf8, 0 0 16px rgba(56, 189, 248, 0.6);
+      left: 0%;
       transform: translateX(-50%);
       pointer-events: none;
+      z-index: 10;
       transition: left 0.05s linear;
+    }
+    .waveform-playhead::before,
+    .waveform-playhead::after {
+      content: '';
+      position: absolute;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 7px;
+      height: 7px;
+      background: #38bdf8;
+      border-radius: 50%;
+      box-shadow: 0 0 6px #38bdf8;
+    }
+    .waveform-playhead::before { top: 0; }
+    .waveform-playhead::after { bottom: 0; }
+    .waveform-playhead.centered {
+      left: 50% !important;
+      transition: none;
     }
     .waveform-hover-line {
       display: none;
@@ -273,6 +307,7 @@
       background: #ffffff;
       transform: translateX(-50%);
       pointer-events: none;
+      z-index: 9;
     }
     .waveform-hover-badge {
       display: none;
@@ -287,6 +322,21 @@
       pointer-events: none;
       white-space: nowrap;
       box-shadow: 0 2px 8px rgba(0,0,0,0.4);
+      z-index: 12;
+    }
+    .waveform-zoom-badge {
+      position: absolute;
+      top: 4px;
+      right: 6px;
+      background: rgba(15, 23, 42, 0.88);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      color: #38bdf8;
+      font-size: 0.65rem;
+      padding: 0.15rem 0.45rem;
+      border-radius: 4px;
+      pointer-events: none;
+      z-index: 8;
+      backdrop-filter: blur(4px);
     }
     .waveform-bars-wrap:hover .waveform-hover-line,
     .waveform-bars-wrap:hover .waveform-hover-badge { display: block; }
@@ -777,18 +827,22 @@
         </div>
       </div>
 
-      <!-- SoundCloud Dual-Layer Waveform Bar Chart (0-pixel offset guaranteed) -->
+      <!-- SoundCloud Dual-Layer Waveform Bar Chart (Narrow bars, Zoomable timeline, Mobile centered thumb) -->
       <div class="waveform-container" id="waveformContainer">
-        <div class="waveform-bars-wrap" id="waveformBarsWrap" title="Click to seek">
-          <!-- Layer 1: Base & Buffered -->
-          <div class="waveform-layer base" id="waveformBaseLayer"></div>
-          <!-- Layer 2: Played (Smooth horizontal sweep) -->
-          <div class="waveform-layer progress" id="waveformProgressLayer"></div>
-          <!-- Scrubber Playhead Line -->
+        <div class="waveform-bars-wrap" id="waveformBarsWrap" title="Click or drag to seek">
+          <div class="waveform-track" id="waveformTrack">
+            <!-- Layer 1: Base & Buffered -->
+            <div class="waveform-layer base" id="waveformBaseLayer"></div>
+            <!-- Layer 2: Played (Smooth horizontal sweep) -->
+            <div class="waveform-layer progress" id="waveformProgressLayer"></div>
+          </div>
+          <!-- Scrubber Playhead Line / Thumb -->
           <div class="waveform-playhead" id="waveformPlayhead"></div>
           <!-- Hover Scrubber Line & Time Badge -->
           <div class="waveform-hover-line" id="waveformHoverLine"></div>
           <div class="waveform-hover-badge" id="waveformHoverBadge">00:00</div>
+          <!-- Zoom status badge for tracks > 5 min -->
+          <div class="waveform-zoom-badge" id="waveformZoomBadge" style="display: none;">🔍 5:00 window</div>
         </div>
         <div class="waveform-time">
           <span id="timeCurrent">00:00</span>
@@ -1061,31 +1115,23 @@
     }
 
     // SoundCloud Dual-Layer Waveform (Pixel-Perfect Alignment + Audio Dynamics Profile)
-    const BAR_COUNT = 54;
+    // SoundCloud Dual-Layer Waveform (Narrow bars, Zoomable timeline, Mobile centered thumb)
     const waveformBarsWrap = document.getElementById('waveformBarsWrap');
+    const waveformTrack = document.getElementById('waveformTrack');
     const waveformBaseLayer = document.getElementById('waveformBaseLayer');
     const waveformProgressLayer = document.getElementById('waveformProgressLayer');
     const waveformPlayhead = document.getElementById('waveformPlayhead');
     const waveformHoverLine = document.getElementById('waveformHoverLine');
     const waveformHoverBadge = document.getElementById('waveformHoverBadge');
+    const waveformZoomBadge = document.getElementById('waveformZoomBadge');
     const timeCurrent = document.getElementById('timeCurrent');
     const timeDuration = document.getElementById('timeDuration');
     const bufferInfo = document.getElementById('bufferInfo');
 
-    const baseBars = [];
-    const progressBars = [];
-    for (let i = 0; i < BAR_COUNT; i++) {
-      const barBase = document.createElement('div');
-      barBase.className = 'waveform-bar';
-      barBase.style.height = '24px';
-      waveformBaseLayer.appendChild(barBase);
-      baseBars.push(barBase);
+    let cachedBaseBars = [];
 
-      const barProg = document.createElement('div');
-      barProg.className = 'waveform-bar';
-      barProg.style.height = '24px';
-      waveformProgressLayer.appendChild(barProg);
-      progressBars.push(barProg);
+    function isPhoneDevice() {
+      return window.innerWidth <= 768 || ('ontouchstart' in window && window.innerWidth <= 1024);
     }
 
     // Helper: Copy Magnet Link with visual feedback
@@ -1117,24 +1163,25 @@
       }
     }
 
-    // SoundCloud styled realistic waveform profile
-    function generateWaveformForTrack(seedStr) {
+    // SoundCloud styled realistic waveform profile generator
+    function getHeightsForTrack(seedStr, count) {
       let seed = 5381;
       for (let i = 0; i < (seedStr || '').length; i++) {
         seed = ((seed << 5) + seed + seedStr.charCodeAt(i)) >>> 0;
       }
 
-      for (let i = 0; i < BAR_COUNT; i++) {
-        const t = i / (BAR_COUNT - 1);
+      const heights = new Float32Array(count);
+      for (let i = 0; i < count; i++) {
+        const t = i / (count - 1 || 1);
         let envelope = 0.5;
-        if (t < 0.15) {
-          envelope = 0.3 + (t / 0.15) * 0.35;
-        } else if (t < 0.45) {
-          envelope = 0.65 + 0.3 * Math.sin((t - 0.15) * Math.PI * 3.3);
-        } else if (t < 0.60) {
-          envelope = 0.45 + 0.25 * Math.sin((t - 0.45) * Math.PI * 3.3);
+        if (t < 0.12) {
+          envelope = 0.3 + (t / 0.12) * 0.35;
+        } else if (t < 0.40) {
+          envelope = 0.65 + 0.3 * Math.sin((t - 0.12) * Math.PI * 3.5);
+        } else if (t < 0.58) {
+          envelope = 0.45 + 0.25 * Math.sin((t - 0.40) * Math.PI * 3.5);
         } else if (t < 0.88) {
-          envelope = 0.75 + 0.25 * Math.abs(Math.sin((t - 0.60) * Math.PI * 4));
+          envelope = 0.75 + 0.25 * Math.abs(Math.sin((t - 0.58) * Math.PI * 4));
         } else {
           envelope = 0.65 * (1 - (t - 0.88) / 0.12);
         }
@@ -1144,11 +1191,9 @@
         const variation = 0.55 * pseudo1 + 0.45 * pseudo2;
 
         const combined = Math.max(0.12, Math.min(1.0, envelope * 0.65 + variation * 0.45));
-        const h = Math.round(6 + 44 * combined);
-
-        baseBars[i].style.height = `${h}px`;
-        progressBars[i].style.height = `${h}px`;
+        heights[i] = combined;
       }
+      return heights;
     }
 
     function formatTime(sec) {
@@ -1158,14 +1203,102 @@
       return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
     }
 
+    function renderWaveformBars() {
+      const rect = waveformBarsWrap.getBoundingClientRect();
+      const containerWidth = rect.width || waveformBarsWrap.clientWidth || 500;
+      const dur = (audio.duration && isFinite(audio.duration) && audio.duration > 0) ? audio.duration : 240;
+
+      const isPhone = isPhoneDevice();
+      if (dur > 300) {
+        if (isPhone) {
+          state.zoomWindow = 300; // Locked to 5 min on phone
+        } else if (!state.zoomWindow || state.zoomWindow > dur) {
+          state.zoomWindow = dur; // Desktop defaults to full mix
+        } else if (state.zoomWindow < 300) {
+          state.zoomWindow = 300; // 5 min min zoom
+        }
+      } else {
+        state.zoomWindow = dur;
+      }
+
+      const isZoomed = dur > 300 && state.zoomWindow < dur;
+      const totalTrackWidth = isZoomed ? Math.round(containerWidth * (dur / state.zoomWindow)) : containerWidth;
+
+      waveformTrack.style.width = `${totalTrackWidth}px`;
+      waveformBaseLayer.style.width = `${totalTrackWidth}px`;
+      waveformProgressLayer.style.width = `${totalTrackWidth}px`;
+
+      // Narrow 2px bars with 1.5px gap = 3.5px pitch
+      const barPitch = 3.5;
+      const barCount = Math.max(60, Math.min(3000, Math.floor(totalTrackWidth / barPitch)));
+
+      waveformBaseLayer.innerHTML = '';
+      waveformProgressLayer.innerHTML = '';
+      cachedBaseBars = [];
+
+      const heights = getHeightsForTrack(state.currentTrackSeed || state.currentTrack?.filename, barCount);
+
+      for (let i = 0; i < barCount; i++) {
+        const h = Math.round(4 + 46 * heights[i]);
+
+        const barBase = document.createElement('div');
+        barBase.className = 'waveform-bar';
+        barBase.style.height = `${h}px`;
+        waveformBaseLayer.appendChild(barBase);
+        cachedBaseBars.push(barBase);
+
+        const barProg = document.createElement('div');
+        barProg.className = 'waveform-bar';
+        barProg.style.height = `${h}px`;
+        waveformProgressLayer.appendChild(barProg);
+      }
+
+      if (dur > 300) {
+        waveformZoomBadge.style.display = 'block';
+        if (isPhone) {
+          waveformZoomBadge.textContent = '🔍 5:00 window (Scrubbing centered)';
+        } else if (isZoomed) {
+          waveformZoomBadge.textContent = `🔍 ${formatTime(state.zoomWindow)} window (Scroll to zoom)`;
+        } else {
+          waveformZoomBadge.textContent = '🔍 Full mix (Scroll to zoom in)';
+        }
+      } else {
+        waveformZoomBadge.style.display = 'none';
+      }
+
+      updateWaveform();
+    }
+
     function updateWaveform() {
       const cur = audio.currentTime || 0;
-      const dur = audio.duration;
-      timeCurrent.textContent = formatTime(cur);
-      timeDuration.textContent = (dur && isFinite(dur)) ? formatTime(dur) : '--:--';
+      const dur = (audio.duration && isFinite(audio.duration) && audio.duration > 0) ? audio.duration : 0;
 
-      const playedPct = (dur && isFinite(dur) && dur > 0) ? Math.min(100, (cur / dur) * 100) : 0;
-      waveformBarsWrap.style.setProperty('--play-pct', `${playedPct}%`);
+      timeCurrent.textContent = formatTime(cur);
+      timeDuration.textContent = (dur > 0) ? formatTime(dur) : '--:--';
+
+      const playedPct = dur > 0 ? Math.min(100, (cur / dur) * 100) : 0;
+      const rect = waveformBarsWrap.getBoundingClientRect();
+      const containerWidth = rect.width || waveformBarsWrap.clientWidth || 500;
+
+      const isZoomed = dur > 300 && state.zoomWindow < dur;
+
+      if (isZoomed) {
+        const totalTrackWidth = Math.round(containerWidth * (dur / state.zoomWindow));
+        const playedPx = (cur / dur) * totalTrackWidth;
+        // Center the current playback position on the 50% mark of the player
+        const offsetPx = (containerWidth / 2) - playedPx;
+        waveformTrack.style.transform = `translateX(${offsetPx}px)`;
+
+        waveformPlayhead.style.left = '50%';
+        waveformPlayhead.classList.add('centered');
+      } else {
+        waveformTrack.style.transform = 'none';
+        waveformPlayhead.style.left = `${playedPct}%`;
+        waveformPlayhead.classList.remove('centered');
+      }
+
+      // Clip progress layer
+      waveformProgressLayer.style.clipPath = `inset(0 calc(100% - ${playedPct}%) 0 0)`;
 
       // Buffered ranges
       let maxBuffered = 0;
@@ -1176,45 +1309,265 @@
           }
         }
       }
-      const buffFrac = (dur && isFinite(dur) && dur > 0) ? Math.min(1, maxBuffered / dur) : 0;
+      const buffFrac = dur > 0 ? Math.min(1, maxBuffered / dur) : 0;
       bufferInfo.textContent = `Buffered: ${Math.round(buffFrac * 100)}%`;
 
-      for (let i = 0; i < BAR_COUNT; i++) {
-        const frac = i / BAR_COUNT;
-        baseBars[i].className = frac <= buffFrac ? 'waveform-bar buffered' : 'waveform-bar';
+      const totalBars = cachedBaseBars.length;
+      if (totalBars > 0) {
+        for (let i = 0; i < totalBars; i++) {
+          const frac = i / totalBars;
+          if (frac <= buffFrac) {
+            cachedBaseBars[i].classList.add('buffered');
+          } else {
+            cachedBaseBars[i].classList.remove('buffered');
+          }
+        }
+      }
+
+      updateMediaSessionPosition();
+    }
+
+    // Scrollwheel Zooming for tracks > 5 minutes on desktop
+    waveformBarsWrap.addEventListener('wheel', (e) => {
+      const dur = audio.duration;
+      if (!dur || !isFinite(dur) || dur <= 300) return;
+      if (isPhoneDevice()) return; // Phone zooming is disallowed
+      e.preventDefault();
+
+      const step = Math.max(20, (state.zoomWindow || dur) * 0.15);
+      if (e.deltaY < 0) {
+        // Zoom in (minimum 300s = 5 minutes)
+        state.zoomWindow = Math.max(300, (state.zoomWindow || dur) - step);
+      } else {
+        // Zoom out (maximum dur)
+        state.zoomWindow = Math.min(dur, (state.zoomWindow || dur) + step);
+      }
+      renderWaveformBars();
+    }, { passive: false });
+
+    // Scrubbing by dragging timeline around the thumb (Touch & Mouse)
+    let isScrubbing = false;
+    let scrubStartX = 0;
+    let scrubStartTime = 0;
+    let hasMovedSignificantly = false;
+
+    function onScrubStart(clientX) {
+      const dur = audio.duration;
+      if (!dur || !isFinite(dur)) return;
+      isScrubbing = true;
+      hasMovedSignificantly = false;
+      scrubStartX = clientX;
+      scrubStartTime = audio.currentTime || 0;
+    }
+
+    function onScrubMove(clientX) {
+      if (!isScrubbing) return;
+      const dur = audio.duration;
+      if (!dur || !isFinite(dur)) return;
+
+      const deltaPx = clientX - scrubStartX;
+      if (Math.abs(deltaPx) > 3) hasMovedSignificantly = true;
+
+      const rect = waveformBarsWrap.getBoundingClientRect();
+      const containerWidth = rect.width || 500;
+      const isZoomed = dur > 300 && state.zoomWindow < dur;
+
+      if (isZoomed) {
+        // In centered mode: moving timeline to the left advances the track
+        const secondsPerPx = state.zoomWindow / containerWidth;
+        const deltaSec = -deltaPx * secondsPerPx;
+        const targetTime = Math.max(0, Math.min(dur, scrubStartTime + deltaSec));
+        audio.currentTime = targetTime;
+        updateWaveform();
+      } else {
+        const clickX = Math.max(0, Math.min(containerWidth, clientX - rect.left));
+        const targetTime = (clickX / containerWidth) * dur;
+        audio.currentTime = targetTime;
+        updateWaveform();
       }
     }
 
-    // Exact Pixel Alignment: Compute directly on waveformBarsWrap
+    function onScrubEnd() {
+      isScrubbing = false;
+    }
+
+    // Touch events for mobile
+    waveformBarsWrap.addEventListener('touchstart', (e) => {
+      if (e.touches.length === 1) {
+        onScrubStart(e.touches[0].clientX);
+      }
+    }, { passive: true });
+
+    window.addEventListener('touchmove', (e) => {
+      if (isScrubbing && e.touches.length === 1) {
+        onScrubMove(e.touches[0].clientX);
+      }
+    }, { passive: true });
+
+    window.addEventListener('touchend', onScrubEnd);
+    window.addEventListener('touchcancel', onScrubEnd);
+
+    // Mouse events for desktop
+    waveformBarsWrap.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      onScrubStart(e.clientX);
+    });
+
+    window.addEventListener('mousemove', (e) => {
+      if (isScrubbing) {
+        onScrubMove(e.clientX);
+      }
+    });
+
+    window.addEventListener('mouseup', onScrubEnd);
+
+    // Click to seek
+    waveformBarsWrap.addEventListener('click', (e) => {
+      if (hasMovedSignificantly) return;
+      const dur = audio.duration;
+      if (!dur || !isFinite(dur)) return;
+
+      const rect = waveformBarsWrap.getBoundingClientRect();
+      const containerWidth = rect.width || 500;
+      const isZoomed = dur > 300 && state.zoomWindow < dur;
+
+      if (isZoomed) {
+        const clickOffset = (e.clientX - rect.left) - (containerWidth / 2);
+        const deltaSec = clickOffset * (state.zoomWindow / containerWidth);
+        audio.currentTime = Math.max(0, Math.min(dur, (audio.currentTime || 0) + deltaSec));
+      } else {
+        const clickX = Math.max(0, Math.min(containerWidth, e.clientX - rect.left));
+        audio.currentTime = (clickX / containerWidth) * dur;
+      }
+      updateWaveform();
+    });
+
+    // Hover time badge & scrubber line
     waveformBarsWrap.addEventListener('mousemove', (e) => {
       const rect = waveformBarsWrap.getBoundingClientRect();
       const clickX = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
-      const frac = rect.width > 0 ? clickX / rect.width : 0;
       waveformHoverLine.style.left = `${clickX}px`;
       waveformHoverBadge.style.left = `${clickX}px`;
 
       const dur = audio.duration;
-      if (dur && isFinite(dur)) {
-        waveformHoverBadge.textContent = formatTime(frac * dur);
+      if (dur && isFinite(dur) && dur > 0) {
+        const isZoomed = dur > 300 && state.zoomWindow < dur;
+        if (isZoomed) {
+          const offset = clickX - (rect.width / 2);
+          const hoverTime = Math.max(0, Math.min(dur, (audio.currentTime || 0) + offset * (state.zoomWindow / rect.width)));
+          waveformHoverBadge.textContent = formatTime(hoverTime);
+        } else {
+          const frac = rect.width > 0 ? clickX / rect.width : 0;
+          waveformHoverBadge.textContent = formatTime(frac * dur);
+        }
       } else {
-        waveformHoverBadge.textContent = `${Math.round(frac * 100)}%`;
+        waveformHoverBadge.textContent = '00:00';
       }
     });
 
-    waveformBarsWrap.addEventListener('click', (e) => {
-      const rect = waveformBarsWrap.getBoundingClientRect();
-      const clickX = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
-      const frac = rect.width > 0 ? clickX / rect.width : 0;
-      if (audio.duration && isFinite(audio.duration)) {
-        audio.currentTime = frac * audio.duration;
-      }
+    let resizeTimer = null;
+    window.addEventListener('resize', () => {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(renderWaveformBars, 150);
     });
+
+    // Native MediaSession API Integration
+    function setupMediaSession() {
+      if (!('mediaSession' in navigator)) return;
+
+      navigator.mediaSession.setActionHandler('play', () => {
+        audio.play().then(() => {
+          state.isPlaying = true;
+          playBtn.textContent = '⏸ Pause';
+          navigator.mediaSession.playbackState = 'playing';
+        }).catch(() => {});
+      });
+
+      navigator.mediaSession.setActionHandler('pause', () => {
+        audio.pause();
+        state.isPlaying = false;
+        playBtn.textContent = '▶ Play';
+        navigator.mediaSession.playbackState = 'paused';
+      });
+
+      navigator.mediaSession.setActionHandler('previoustrack', () => {
+        prevBtn.click();
+      });
+
+      navigator.mediaSession.setActionHandler('nexttrack', () => {
+        skipBtn.click();
+      });
+
+      navigator.mediaSession.setActionHandler('seekto', (details) => {
+        if (details.seekTime !== undefined && audio.duration) {
+          audio.currentTime = Math.max(0, Math.min(audio.duration, details.seekTime));
+          updateWaveform();
+        }
+      });
+
+      navigator.mediaSession.setActionHandler('seekforward', (details) => {
+        const offset = details.seekOffset || 15;
+        if (audio.duration) {
+          audio.currentTime = Math.min(audio.duration, (audio.currentTime || 0) + offset);
+          updateWaveform();
+        }
+      });
+
+      navigator.mediaSession.setActionHandler('seekbackward', (details) => {
+        const offset = details.seekOffset || 15;
+        if (audio.duration) {
+          audio.currentTime = Math.max(0, (audio.currentTime || 0) - offset);
+          updateWaveform();
+        }
+      });
+    }
+
+    function updateMediaSessionMetadata(track) {
+      if (!('mediaSession' in navigator) || !track) return;
+
+      const title = track.filename || track.title || 'Antigravity Music';
+      const artist = track.title || 'Electronic Radio';
+      const yr = track.year_start ? (track.year_start === track.year_end ? track.year_start : `${track.year_start}–${track.year_end}`) : (track.year || 'Various');
+      const album = track.genre ? `${track.genre} (${yr})` : 'Antigravity Streaming';
+
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: title,
+        artist: artist,
+        album: album,
+        artwork: [
+          { src: '/api/artwork?size=96', sizes: '96x96', type: 'image/svg+xml' },
+          { src: '/api/artwork?size=128', sizes: '128x128', type: 'image/svg+xml' },
+          { src: '/api/artwork?size=192', sizes: '192x192', type: 'image/svg+xml' },
+          { src: '/api/artwork?size=256', sizes: '256x256', type: 'image/svg+xml' },
+          { src: '/api/artwork?size=384', sizes: '384x384', type: 'image/svg+xml' },
+          { src: '/api/artwork?size=512', sizes: '512x512', type: 'image/svg+xml' }
+        ]
+      });
+
+      navigator.mediaSession.playbackState = state.isPlaying ? 'playing' : 'paused';
+    }
+
+    function updateMediaSessionPosition() {
+      if (!('mediaSession' in navigator) || !('setPositionState' in navigator.mediaSession)) return;
+      if (audio.duration && isFinite(audio.duration) && audio.duration > 0) {
+        try {
+          navigator.mediaSession.setPositionState({
+            duration: audio.duration,
+            playbackRate: audio.playbackRate || 1,
+            position: Math.min(audio.currentTime || 0, audio.duration)
+          });
+        } catch {}
+      }
+    }
 
     audio.addEventListener('timeupdate', updateWaveform);
     audio.addEventListener('progress', updateWaveform);
     let isChangingTrack = false;
 
-    audio.addEventListener('durationchange', updateWaveform);
+    audio.addEventListener('durationchange', () => {
+      renderWaveformBars();
+      updateWaveform();
+    });
     audio.addEventListener('waiting', () => {
       swarmDot.className = 'status-dot buffering';
       swarmStatusText.textContent = 'Buffering stream...';
@@ -1224,12 +1577,14 @@
       swarmStatusText.textContent = `${state.currentTrack?.peers || 0} BitTorrent peers (TCP/uTP)`;
       state.isPlaying = true;
       playBtn.textContent = '⏸ Pause';
+      if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing';
     });
     audio.addEventListener('pause', () => {
       if (isChangingTrack) return;
       if (audio.ended || (audio.duration && audio.currentTime >= audio.duration - 0.5)) return;
       state.isPlaying = false;
       playBtn.textContent = '▶ Play';
+      if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused';
     });
     audio.addEventListener('ended', async () => {
       state.isPlaying = true;
@@ -1315,7 +1670,9 @@
       // Update stream source if track/slot changed
       if (data.slotId && data.slotId !== state.currentSlotId) {
         state.currentSlotId = data.slotId;
-        generateWaveformForTrack(data.filename || data.title);
+        state.currentTrackSeed = data.filename || data.title;
+        renderWaveformBars();
+        updateMediaSessionMetadata(data);
         const wasPlaying = state.isPlaying;
         isChangingTrack = true;
         audio.src = `/api/stream?slotId=${data.slotId}&t=${Date.now()}`;
@@ -1331,6 +1688,8 @@
         } else {
           isChangingTrack = false;
         }
+      } else {
+        updateMediaSessionMetadata(data);
       }
     }
 
@@ -2485,6 +2844,7 @@
     // App Initialization
     async function initApp() {
       try {
+        setupMediaSession();
         checkUrlAuthParams();
         await fetchCurrentUser();
         loadFavorites();

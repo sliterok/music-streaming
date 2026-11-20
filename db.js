@@ -450,6 +450,13 @@ export const statements = {
     }
     return db.prepare(`SELECT * FROM play_history WHERE id < ? ORDER BY id DESC LIMIT 1`).get(currentHistoryId);
   },
+  getPreviousUserHistory(userId = 1, currentHistoryId = null) {
+    if (!currentHistoryId) {
+      return db.prepare(`SELECT * FROM play_history WHERE user_id = ? ORDER BY played_at DESC LIMIT 1 OFFSET 1`).get(userId)
+        || db.prepare(`SELECT * FROM play_history WHERE user_id = ? ORDER BY played_at DESC LIMIT 1`).get(userId);
+    }
+    return db.prepare(`SELECT * FROM play_history WHERE user_id = ? AND id < ? ORDER BY id DESC LIMIT 1`).get(userId, currentHistoryId);
+  },
 
   // Releases Management & Infinite Scroll
   getReleases({
@@ -542,6 +549,34 @@ export const statements = {
     };
   },
   // Multi-Device User Persistence & OAuth
+  createGuestUser() {
+    const rand = Math.random().toString(36).substring(2, 9);
+    const email = `guest_${Date.now()}_${rand}@listener.local`;
+    const res = db.prepare(`
+      INSERT INTO users (email, display_name, oauth_provider, created_at)
+      VALUES (?, 'Guest Listener', 'guest', ?)
+    `).run(email, Date.now());
+    return { id: res.lastInsertRowid, email, display_name: 'Guest Listener', oauth_provider: 'guest' };
+  },
+  migrateUserData(fromUserId, toUserId) {
+    if (!fromUserId || !toUserId || fromUserId === toUserId) return;
+    // Migrate favorites
+    db.prepare(`
+      UPDATE OR IGNORE favorites SET user_id = ? WHERE user_id = ?
+    `).run(toUserId, fromUserId);
+    db.prepare('DELETE FROM favorites WHERE user_id = ?').run(fromUserId);
+
+    // Migrate play history
+    db.prepare('UPDATE play_history SET user_id = ? WHERE user_id = ?').run(toUserId, fromUserId);
+
+    // Migrate user settings if toUser has none
+    const existingSettings = db.prepare('SELECT 1 FROM user_settings WHERE user_id = ?').get(toUserId);
+    if (!existingSettings) {
+      db.prepare('UPDATE user_settings SET user_id = ? WHERE user_id = ?').run(toUserId, fromUserId);
+    } else {
+      db.prepare('DELETE FROM user_settings WHERE user_id = ?').run(fromUserId);
+    }
+  },
   getUser(id = 1) {
     return db.prepare('SELECT id, email, display_name, oauth_provider, avatar_url FROM users WHERE id = ?').get(id);
   },

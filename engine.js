@@ -29,13 +29,10 @@ export function enhanceMagnet(magnet) {
   return m;
 }
 
-export class RadioEngine {
-  constructor() {
-    this.client = new WebTorrent({
-      torrentPort: 0,
-      dhtPort: 0,
-      dht: true
-    });
+export class UserPlaybackSession {
+  constructor(userId, engine) {
+    this.userId = parseInt(userId, 10) || 1;
+    this.engine = engine;
     this.currentSlot = null;
     this.nextSlot = null;
     this.isPrefetching = false;
@@ -43,32 +40,42 @@ export class RadioEngine {
     this.pinnedReleaseId = null;
     this.pinnedFilesPlayed = new Set();
     this.currentHistoryId = null;
-    this.slotCounter = 0;
+    this.lastActive = Date.now();
     this.retiredSlots = new Map();
+    this.initPromise = null;
 
-    this.currentFilter = {
+    // Load persisted settings from database
+    const settings = statements.getUserSettings(this.userId);
+    let filter = {
       genreConstructor: { conjunction: 'AND', groups: [] },
       genres: [],
       genreMode: 'OR',
       yearFrom: null,
       yearTo: null
     };
-
-    this.client.on('error', (err) => {
-      console.error('[WebTorrent Client Error]', err.message);
-    });
+    if (settings?.filter_json) {
+      try {
+        const parsed = typeof settings.filter_json === 'string'
+          ? JSON.parse(settings.filter_json)
+          : settings.filter_json;
+        filter = {
+          genreConstructor: parsed,
+          genres: [],
+          genreMode: 'OR',
+          yearFrom: parsed.yearFrom || null,
+          yearTo: parsed.yearTo || null
+        };
+      } catch {}
+    }
+    this.currentFilter = filter;
+    this.pinnedReleaseId = settings?.pinned_release_id ? parseInt(settings.pinned_release_id, 10) : null;
   }
 
   async init() {
-    const { count } = statements.countActive.get();
-    if (count === 0) {
-      this.isInitializing = false;
-      throw new Error('No active torrents in SQLite. Run "npm run import" first.');
-    }
-    console.log(`[Engine] Initializing first track from ${count} active torrents...`);
+    this.isInitializing = true;
     try {
-      this.currentSlot = await this.#prepareSlot();
-      this.#recordHistory(this.currentSlot);
+      this.currentSlot = await this.engine.prepareSlotForSession(this);
+      this.recordHistory(this.currentSlot);
       this.prefetchNext();
     } finally {
       this.isInitializing = false;
@@ -79,38 +86,38 @@ export class RadioEngine {
     if (this.isPrefetching || this.nextSlot) return;
     this.isPrefetching = true;
 
-    this.#prepareSlot()
+    this.engine.prepareSlotForSession(this)
       .then((slot) => {
         this.nextSlot = slot;
-        console.log(`[Prefetch Ready] ${slot.title} -> ${slot.filename}`);
+        console.log(`[User ${this.userId} Prefetch Ready] ${slot.title} -> ${slot.filename}`);
       })
       .catch((err) => {
-        console.error('[Prefetch Failed]', err.message);
+        console.error(`[User ${this.userId} Prefetch Failed]`, err.message);
       })
       .finally(() => {
         this.isPrefetching = false;
       });
   }
 
-  #recordHistory(slot) {
+  recordHistory(slot) {
     if (!slot) return;
     try {
-      const info = statements.addPlayHistory.run({
+      const info = statements.addUserHistory(this.userId, {
         torrent_id: slot.dbId,
         title: slot.title,
         filename: slot.filename,
         genre: slot.genre ?? null,
         year_start: slot.year_start ?? slot.year ?? null,
-        year_end: slot.year_end ?? slot.year ?? null,
-        played_at: Date.now()
+        year_end: slot.year_end ?? slot.year ?? null
       });
       this.currentHistoryId = info.lastInsertRowid;
     } catch (err) {
-      console.error('[History Record Error]', err.message);
+      console.error(`[User ${this.userId} History Record Error]`, err.message);
     }
   }
 
   getSlotForStream(slotId = null) {
+    this.lastActive = Date.now();
     if (slotId) {
       const idNum = parseInt(slotId, 10);
       if (this.currentSlot?.id === idNum) return this.currentSlot;
@@ -121,27 +128,29 @@ export class RadioEngine {
   }
 
   async skip(banCurrent = false) {
+    this.lastActive = Date.now();
     if (this.currentSlot) {
       if (banCurrent) {
         statements.updateStatus.run('banned', this.currentSlot.dbId);
-        console.log(`[Banned] ${this.currentSlot.title}`);
+        console.log(`[User ${this.userId} Banned] ${this.currentSlot.title}`);
         if (this.pinnedReleaseId === this.currentSlot.dbId) {
           this.pinnedReleaseId = null;
           this.pinnedFilesPlayed.clear();
+          statements.updateUserSettings(this.userId, { pinned_release_id: null });
         }
       }
-      this.#destroySlot(this.currentSlot);
+      this.engine.destroySlot(this.currentSlot, this);
       this.currentSlot = null;
     }
 
     if (this.nextSlot) {
       this.currentSlot = this.nextSlot;
       this.nextSlot = null;
-      this.#recordHistory(this.currentSlot);
+      this.recordHistory(this.currentSlot);
       this.prefetchNext();
     } else {
-      this.currentSlot = await this.#prepareSlot();
-      this.#recordHistory(this.currentSlot);
+      this.currentSlot = await this.engine.prepareSlotForSession(this);
+      this.recordHistory(this.currentSlot);
       this.prefetchNext();
     }
 
@@ -149,7 +158,8 @@ export class RadioEngine {
   }
 
   async prev() {
-    const prevItem = statements.getPreviousHistory(this.currentHistoryId);
+    this.lastActive = Date.now();
+    const prevItem = statements.getPreviousUserHistory(this.userId, this.currentHistoryId);
     if (!prevItem) {
       throw new Error('No previous track in history.');
     }
@@ -169,6 +179,7 @@ export class RadioEngine {
     isPrev = false,
     historyId = null
   } = {}) {
+    this.lastActive = Date.now();
     const row = statements.getTorrentById.get(torrentId);
     if (!row) {
       throw new Error(`Torrent with ID ${torrentId} not found.`);
@@ -177,20 +188,21 @@ export class RadioEngine {
     if (pin) {
       this.pinnedReleaseId = torrentId;
       this.pinnedFilesPlayed.clear();
+      statements.updateUserSettings(this.userId, { pinned_release_id: this.pinnedReleaseId });
     }
 
     // Invalidate prefetch
     if (this.nextSlot) {
-      this.#destroySlot(this.nextSlot);
+      this.engine.destroySlot(this.nextSlot, this);
       this.nextSlot = null;
     }
 
     if (this.currentSlot) {
-      this.#destroySlot(this.currentSlot);
+      this.engine.destroySlot(this.currentSlot, this);
       this.currentSlot = null;
     }
 
-    this.currentSlot = await this.#loadTorrentTrack(row, { preferredFilename: filename });
+    this.currentSlot = await this.engine.loadTorrentTrack(row, { preferredFilename: filename });
 
     if (this.pinnedReleaseId === torrentId) {
       this.pinnedFilesPlayed.add(this.currentSlot.filename);
@@ -199,7 +211,7 @@ export class RadioEngine {
     if (isPrev && historyId) {
       this.currentHistoryId = historyId;
     } else {
-      this.#recordHistory(this.currentSlot);
+      this.recordHistory(this.currentSlot);
     }
 
     this.prefetchNext();
@@ -207,28 +219,29 @@ export class RadioEngine {
   }
 
   togglePinRelease(targetTorrentId = null) {
+    this.lastActive = Date.now();
     const idToPin = targetTorrentId || this.currentSlot?.dbId;
     if (!idToPin) {
       throw new Error('No release currently playing to pin.');
     }
 
     if (this.pinnedReleaseId === idToPin) {
-      // Unpin
       this.pinnedReleaseId = null;
       this.pinnedFilesPlayed.clear();
-      console.log(`[Unpinned] Release ${idToPin}`);
+      console.log(`[User ${this.userId} Unpinned] Release ${idToPin}`);
     } else {
       this.pinnedReleaseId = idToPin;
       this.pinnedFilesPlayed.clear();
       if (this.currentSlot?.dbId === idToPin && this.currentSlot?.filename) {
         this.pinnedFilesPlayed.add(this.currentSlot.filename);
       }
-      console.log(`[Pinned] Release ${idToPin}`);
+      console.log(`[User ${this.userId} Pinned] Release ${idToPin}`);
     }
 
-    // Invalidate next prefetch slot so it will prepare from the pinned release
+    statements.updateUserSettings(this.userId, { pinned_release_id: this.pinnedReleaseId });
+
     if (this.nextSlot) {
-      this.#destroySlot(this.nextSlot);
+      this.engine.destroySlot(this.nextSlot, this);
       this.nextSlot = null;
       this.prefetchNext();
     }
@@ -245,6 +258,7 @@ export class RadioEngine {
     yearTo = null,
     year = null
   } = {}) {
+    this.lastActive = Date.now();
     const query = normalizeGenreQuery(genreConstructor || { genres, genre, genreMode });
 
     const parseYear = (val) => {
@@ -291,33 +305,40 @@ export class RadioEngine {
       yearTo: targetYearTo
     };
 
+    statements.updateUserSettings(this.userId, { filter_json: query });
+
     console.log(
-      `[Engine] Filter changed: ${query.groups.length} groups, years=${targetYearFrom ?? 'any'}-${targetYearTo ?? 'any'} (${matching.count} matches)`
+      `[User ${this.userId}] Filter changed: ${query.groups.length} groups, years=${targetYearFrom ?? 'any'}-${targetYearTo ?? 'any'} (${matching.count} matches)`
     );
 
     if (this.pinnedReleaseId) {
       this.pinnedReleaseId = null;
       this.pinnedFilesPlayed.clear();
+      statements.updateUserSettings(this.userId, { pinned_release_id: null });
     }
 
     if (this.nextSlot) {
-      this.#destroySlot(this.nextSlot);
+      this.engine.destroySlot(this.nextSlot, this);
       this.nextSlot = null;
     }
 
     try {
       return await this.skip(false);
     } catch (err) {
-      console.error('[Engine] Failed to apply new filter, rolling back:', err.message);
+      console.error(`[User ${this.userId}] Failed to apply new filter, rolling back:`, err.message);
       this.currentFilter = previousFilter;
       throw err;
     }
   }
 
   getCurrentReleaseFiles() {
-    if (!this.currentSlot?.dbId) return [];
-    if (this.currentSlot?.torrent?.files) {
-      return this.currentSlot.torrent.files
+    this.lastActive = Date.now();
+    const slot = this.currentSlot;
+    if (!slot?.dbId) return { id: null, magnet: null, files: [] };
+
+    let files = [];
+    if (slot.torrent?.files) {
+      files = slot.torrent.files
         .filter((f) => {
           const ext = path.extname(f.name).toLowerCase();
           return AUDIO_EXTS.has(ext) && f.length > 0 && f.length <= MAX_FILE_BYTES;
@@ -326,99 +347,33 @@ export class RadioEngine {
           name: f.name,
           path: f.path,
           length: f.length,
-          isPlaying: f.name === this.currentSlot.filename
+          isPlaying: f.name === slot.filename
         }));
-    }
-    const row = statements.getTorrentById.get(this.currentSlot.dbId);
-    if (row?.file_list) {
-      try {
-        return JSON.parse(row.file_list).map((f) => ({
-          ...f,
-          isPlaying: f.name === this.currentSlot.filename
-        }));
-      } catch {}
-    }
-    return [];
-  }
-
-  async inspectTorrentFiles(torrentId) {
-    const row = statements.getTorrentById.get(torrentId);
-    if (!row) throw new Error('Release not found');
-
-    if (row.file_list) {
-      try {
-        return JSON.parse(row.file_list);
-      } catch {}
-    }
-
-    if (this.currentSlot?.dbId === torrentId && this.currentSlot.torrent?.files) {
-      const list = this.currentSlot.torrent.files
-        .filter((f) => {
-          const ext = path.extname(f.name).toLowerCase();
-          return AUDIO_EXTS.has(ext) && f.length > 0 && f.length <= MAX_FILE_BYTES;
-        })
-        .map((f) => ({ name: f.name, path: f.path, length: f.length }));
-      if (list.length > 0) {
-        statements.updateFileList.run(JSON.stringify(list), torrentId);
-        return list;
+    } else {
+      const row = statements.getTorrentById.get(slot.dbId);
+      if (row?.file_list) {
+        try {
+          files = JSON.parse(row.file_list).map((f) => ({
+            ...f,
+            isPlaying: f.name === slot.filename
+          }));
+        } catch {}
       }
     }
 
-    // Fetch metadata on demand with enhanced trackers
-    return new Promise((resolve, reject) => {
-      let done = false;
-      const timer = setTimeout(() => {
-        if (done) return;
-        done = true;
-        if (!torrent.destroyed) torrent.destroy({ destroyStore: true });
-        reject(new Error('Timeout fetching release tracklist'));
-      }, 12_000);
-
-      const magnet = enhanceMagnet(row.magnet);
-      const torrent = this.client.add(magnet, {
-        store: MemoryChunkStore,
-        deselect: true
-      });
-
-      torrent.once('ready', () => {
-        if (done) return;
-        done = true;
-        clearTimeout(timer);
-
-        const audioFiles = torrent.files
-          .filter((f) => {
-            const ext = path.extname(f.name).toLowerCase();
-            return AUDIO_EXTS.has(ext) && f.length > 0 && f.length <= MAX_FILE_BYTES;
-          })
-          .map((f) => ({ name: f.name, path: f.path, length: f.length }));
-
-        if (this.currentSlot?.torrent !== torrent && this.nextSlot?.torrent !== torrent) {
-          torrent.destroy({ destroyStore: true });
-        }
-
-        if (audioFiles.length > 0) {
-          statements.updateFileList.run(JSON.stringify(audioFiles), torrentId);
-        }
-        resolve(audioFiles);
-      });
-
-      torrent.on('error', (err) => {
-        if (done) return;
-        done = true;
-        clearTimeout(timer);
-        reject(err);
-      });
-    });
+    const magnet = slot.dbId ? (statements.getTorrentById.get(slot.dbId)?.magnet || null) : null;
+    return { id: slot.dbId, magnet, files };
   }
 
-  getStatus(userId = 1) {
+  getStatus() {
+    this.lastActive = Date.now();
     const slot = this.currentSlot;
     const isReleaseFav = slot?.dbId
-      ? statements.isReleaseFavorite(slot.dbId, userId)
+      ? statements.isReleaseFavorite(slot.dbId, this.userId)
       : false;
     const isTrackFav =
       slot?.title && slot?.filename
-        ? statements.isTrackFavorite(slot.title, slot.filename, userId)
+        ? statements.isTrackFavorite(slot.title, slot.filename, this.userId)
         : false;
     const magnet = slot?.dbId ? (statements.getTorrentById.get(slot.dbId)?.magnet || null) : null;
 
@@ -445,38 +400,159 @@ export class RadioEngine {
     };
   }
 
-  async #prepareSlot(attempt = 1) {
+  destroy() {
+    if (this.currentSlot) {
+      this.engine.destroySlot(this.currentSlot, this);
+      this.currentSlot = null;
+    }
+    if (this.nextSlot) {
+      this.engine.destroySlot(this.nextSlot, this);
+      this.nextSlot = null;
+    }
+  }
+}
+
+export class RadioEngine {
+  constructor() {
+    this.client = new WebTorrent({
+      torrentPort: 0,
+      dhtPort: 0,
+      dht: true
+    });
+    this.userSessions = new Map();
+    this.allSlots = new Map();
+    this.slotCounter = 0;
+
+    this.client.on('error', (err) => {
+      console.error('[WebTorrent Client Error]', err.message);
+    });
+
+    // Cleanup idle sessions every 10 minutes
+    setInterval(() => this.cleanupIdleSessions(), 10 * 60 * 1000);
+  }
+
+  async init() {
+    const { count } = statements.countActive.get();
+    if (count === 0) {
+      throw new Error('No active torrents in SQLite. Run "npm run import" first.');
+    }
+    console.log(`[Engine] Initializing multi-user engine with ${count} active torrents...`);
+    // Pre-initialize default session (User 1)
+    await this.getOrCreateSession(1);
+  }
+
+  async getOrCreateSession(userId = 1) {
+    const uid = parseInt(userId, 10) || 1;
+    let session = this.userSessions.get(uid);
+    if (!session) {
+      session = new UserPlaybackSession(uid, this);
+      this.userSessions.set(uid, session);
+      session.initPromise = session.init().catch((err) => {
+        console.error(`[User ${uid}] Session init error:`, err.message);
+      });
+    }
+    session.lastActive = Date.now();
+    if (session.initPromise) {
+      await session.initPromise;
+      session.initPromise = null;
+    }
+    return session;
+  }
+
+  cleanupIdleSessions() {
+    const now = Date.now();
+    const IDLE_LIMIT = 30 * 60 * 1000; // 30 minutes
+    for (const [uid, session] of this.userSessions.entries()) {
+      if (uid !== 1 && now - session.lastActive > IDLE_LIMIT) {
+        console.log(`[Engine] Evicting idle session for User ${uid}`);
+        session.destroy();
+        this.userSessions.delete(uid);
+      }
+    }
+  }
+
+  getSlotForStream(slotId = null, userId = null) {
+    if (slotId) {
+      const idNum = parseInt(slotId, 10);
+      if (this.allSlots.has(idNum)) return this.allSlots.get(idNum);
+    }
+    if (userId) {
+      const session = this.userSessions.get(parseInt(userId, 10));
+      if (session) return session.getSlotForStream(slotId);
+    }
+    const defaultSession = this.userSessions.get(1);
+    return defaultSession ? defaultSession.getSlotForStream(slotId) : null;
+  }
+
+  // Delegation helpers accepting userId
+  async getStatus(userId = 1) {
+    const session = await this.getOrCreateSession(userId);
+    return session.getStatus();
+  }
+
+  async skip(banCurrent = false, userId = 1) {
+    const session = await this.getOrCreateSession(userId);
+    return await session.skip(banCurrent);
+  }
+
+  async prev(userId = 1) {
+    const session = await this.getOrCreateSession(userId);
+    return await session.prev();
+  }
+
+  async playSpecificTrack(params = {}, userId = 1) {
+    const session = await this.getOrCreateSession(userId);
+    return await session.playSpecificTrack(params);
+  }
+
+  async togglePinRelease(targetTorrentId = null, userId = 1) {
+    const session = await this.getOrCreateSession(userId);
+    return session.togglePinRelease(targetTorrentId ? parseInt(targetTorrentId, 10) : null);
+  }
+
+  async setFilter(params = {}, userId = 1) {
+    const session = await this.getOrCreateSession(userId);
+    return await session.setFilter(params);
+  }
+
+  async getCurrentReleaseFiles(userId = 1) {
+    const session = await this.getOrCreateSession(userId);
+    return session.getCurrentReleaseFiles();
+  }
+
+  async prepareSlotForSession(session, attempt = 1) {
     if (attempt > 30) {
       throw new Error('Exceeded max consecutive dead torrent retries.');
     }
 
     // 1. PINNED RELEASE LOGIC
-    if (this.pinnedReleaseId) {
-      const row = statements.getTorrentById.get(this.pinnedReleaseId);
+    if (session.pinnedReleaseId) {
+      const row = statements.getTorrentById.get(session.pinnedReleaseId);
       if (!row || row.status !== 'active') {
-        console.warn(`[Engine] Pinned release ${this.pinnedReleaseId} inactive, unpinning.`);
-        this.pinnedReleaseId = null;
-        this.pinnedFilesPlayed.clear();
+        console.warn(`[User ${session.userId}] Pinned release ${session.pinnedReleaseId} inactive, unpinning.`);
+        session.pinnedReleaseId = null;
+        session.pinnedFilesPlayed.clear();
+        statements.updateUserSettings(session.userId, { pinned_release_id: null });
       } else {
         try {
-          return await this.#loadTorrentTrack(row, { avoidFiles: this.pinnedFilesPlayed });
+          return await this.loadTorrentTrack(row, { avoidFiles: session.pinnedFilesPlayed });
         } catch (err) {
-          console.warn(`[Pinned Track Skip] ${err.message}`);
-          this.pinnedFilesPlayed.clear();
-          return await this.#loadTorrentTrack(row, {});
+          console.warn(`[User ${session.userId} Pinned Track Skip] ${err.message}`);
+          session.pinnedFilesPlayed.clear();
+          return await this.loadTorrentTrack(row, {});
         }
       }
     }
 
     // 2. RANDOM ACTIVE SELECTION UNDER FILTER
-    const currentId = this.currentSlot?.dbId ?? 0;
-    const nextId = this.nextSlot?.dbId ?? 0;
+    const currentId = session.currentSlot?.dbId ?? 0;
+    const nextId = session.nextSlot?.dbId ?? 0;
     const row = statements.pickRandomActive.get({
       excludeId1: currentId,
       excludeId2: nextId,
-      genreConstructor: this.currentFilter.genreConstructor,
-      yearFrom: this.currentFilter.yearFrom,
-      yearTo: this.currentFilter.yearTo
+      genreConstructor: session.currentFilter.genreConstructor,
+      yearFrom: session.currentFilter.yearFrom,
+      yearTo: session.currentFilter.yearTo
     });
 
     if (!row) {
@@ -486,23 +562,30 @@ export class RadioEngine {
     statements.markPlayed.run(Date.now(), row.id);
 
     try {
-      return await this.#loadTorrentTrack(row);
+      return await this.loadTorrentTrack(row);
     } catch (err) {
       console.warn(`[Dead/Skipped] "${row.title}" (${err.message})`);
       statements.updateStatus.run('dead', row.id);
-      return this.#prepareSlot(attempt + 1);
+      return this.prepareSlotForSession(session, attempt + 1);
     }
   }
 
-  async #loadTorrentTrack(row, options = {}) {
-    // If this torrent is ALREADY loaded in currentSlot or nextSlot and we want another file from it:
-    const activeSlot =
-      (this.currentSlot?.dbId === row.id && this.currentSlot) ||
-      (this.nextSlot?.dbId === row.id && this.nextSlot);
+  async loadTorrentTrack(row, options = {}) {
+    // Check if torrent is ALREADY loaded in any active session
+    let existingTorrent = null;
+    for (const s of this.userSessions.values()) {
+      if (s.currentSlot?.dbId === row.id && s.currentSlot?.torrent && !s.currentSlot.torrent.destroyed) {
+        existingTorrent = s.currentSlot.torrent;
+        break;
+      }
+      if (s.nextSlot?.dbId === row.id && s.nextSlot?.torrent && !s.nextSlot.torrent.destroyed) {
+        existingTorrent = s.nextSlot.torrent;
+        break;
+      }
+    }
 
-    if (activeSlot && activeSlot.torrent && !activeSlot.torrent.destroyed) {
-      const t = activeSlot.torrent;
-      const candidates = t.files.filter((f) => {
+    if (existingTorrent) {
+      const candidates = existingTorrent.files.filter((f) => {
         const ext = path.extname(f.name).toLowerCase();
         return AUDIO_EXTS.has(ext) && f.length > 0 && f.length <= MAX_FILE_BYTES;
       });
@@ -525,10 +608,10 @@ export class RadioEngine {
         picked.select();
         if (picked._startPiece !== undefined && picked._endPiece !== undefined) {
           const headerEnd = Math.min(picked._startPiece + 2, picked._endPiece);
-          t.select(picked._startPiece, headerEnd, 1);
+          existingTorrent.select(picked._startPiece, headerEnd, 1);
         }
 
-        return {
+        const slot = {
           id: ++this.slotCounter,
           dbId: row.id,
           title: row.title,
@@ -536,17 +619,19 @@ export class RadioEngine {
           year: row.year ?? null,
           year_start: row.year_start ?? row.year ?? null,
           year_end: row.year_end ?? row.year ?? null,
-          torrent: t,
+          torrent: existingTorrent,
           file: picked,
           filename: picked.name
         };
+        this.allSlots.set(slot.id, slot);
+        return slot;
       }
     }
 
     const magnet = enhanceMagnet(row.magnet);
     const existing = await this.client.get(magnet);
     if (existing && !existing.destroyed) {
-      if (this.currentSlot?.torrent !== existing && this.nextSlot?.torrent !== existing) {
+      if (!this.isTorrentInUse(existing)) {
         await new Promise((resolve) => existing.destroy({ destroyStore: true }, () => resolve()));
       }
     }
@@ -644,6 +729,7 @@ export class RadioEngine {
           file: selectedFile,
           filename: selectedFile.name
         };
+        this.allSlots.set(resultSlot.id, resultSlot);
 
         if (selectedFile.downloaded > 0) {
           settled = true;
@@ -669,20 +755,104 @@ export class RadioEngine {
     });
   }
 
-  #destroySlot(slot) {
-    if (!slot || !slot.torrent) return;
-    if (this.currentSlot?.torrent === slot.torrent || this.nextSlot?.torrent === slot.torrent) {
-      return;
+  isTorrentInUse(torrent) {
+    if (!torrent) return false;
+    for (const session of this.userSessions.values()) {
+      if (session.currentSlot?.torrent === torrent || session.nextSlot?.torrent === torrent) {
+        return true;
+      }
     }
-    // Defer destruction by 15s to allow existing stream/range requests to finish gracefully
-    this.retiredSlots.set(slot.id, slot);
+    return false;
+  }
+
+  destroySlot(slot, session = null) {
+    if (!slot || !slot.torrent) return;
+    if (session) {
+      session.retiredSlots.set(slot.id, slot);
+    }
     setTimeout(() => {
-      this.retiredSlots.delete(slot.id);
+      if (session) {
+        session.retiredSlots.delete(slot.id);
+      }
+      this.allSlots.delete(slot.id);
       if (slot.torrent && !slot.torrent.destroyed) {
-        if (this.currentSlot?.torrent !== slot.torrent && this.nextSlot?.torrent !== slot.torrent) {
+        if (!this.isTorrentInUse(slot.torrent)) {
           slot.torrent.destroy({ destroyStore: true }, () => {});
         }
       }
-    }, 15_000);
+    }, 20_000);
+  }
+
+  async inspectTorrentFiles(torrentId) {
+    const row = statements.getTorrentById.get(torrentId);
+    if (!row) throw new Error('Release not found');
+
+    if (row.file_list) {
+      try {
+        return JSON.parse(row.file_list);
+      } catch {}
+    }
+
+    // Check if torrent is active in any session
+    for (const s of this.userSessions.values()) {
+      if (s.currentSlot?.dbId === torrentId && s.currentSlot.torrent?.files) {
+        const list = s.currentSlot.torrent.files
+          .filter((f) => {
+            const ext = path.extname(f.name).toLowerCase();
+            return AUDIO_EXTS.has(ext) && f.length > 0 && f.length <= MAX_FILE_BYTES;
+          })
+          .map((f) => ({ name: f.name, path: f.path, length: f.length }));
+        if (list.length > 0) {
+          statements.updateFileList.run(JSON.stringify(list), torrentId);
+          return list;
+        }
+      }
+    }
+
+    // Fetch metadata on demand with enhanced trackers
+    return new Promise((resolve, reject) => {
+      let done = false;
+      const timer = setTimeout(() => {
+        if (done) return;
+        done = true;
+        if (!torrent.destroyed) torrent.destroy({ destroyStore: true });
+        reject(new Error('Timeout fetching release tracklist'));
+      }, 12_000);
+
+      const magnet = enhanceMagnet(row.magnet);
+      const torrent = this.client.add(magnet, {
+        store: MemoryChunkStore,
+        deselect: true
+      });
+
+      torrent.once('ready', () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+
+        const audioFiles = torrent.files
+          .filter((f) => {
+            const ext = path.extname(f.name).toLowerCase();
+            return AUDIO_EXTS.has(ext) && f.length > 0 && f.length <= MAX_FILE_BYTES;
+          })
+          .map((f) => ({ name: f.name, path: f.path, length: f.length }));
+
+        if (!this.isTorrentInUse(torrent)) {
+          torrent.destroy({ destroyStore: true });
+        }
+
+        if (audioFiles.length > 0) {
+          statements.updateFileList.run(JSON.stringify(audioFiles), torrentId);
+        }
+        resolve(audioFiles);
+      });
+
+      torrent.on('error', (err) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        reject(err);
+      });
+    });
   }
 }
