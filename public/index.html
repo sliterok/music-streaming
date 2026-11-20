@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Niche Hardcore Torrent Radio</title>
+  <style>
+    body {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      background: #0d0d0f;
+      color: #e4e4e7;
+      max-width: 640px;
+      margin: 4rem auto;
+      padding: 0 1.5rem;
+    }
+    .card {
+      background: #18181b;
+      border: 1px solid #27272a;
+      border-radius: 8px;
+      padding: 1.5rem;
+    }
+    h1 { font-size: 1.1rem; color: #a1a1aa; margin-top: 0; }
+    #title { font-size: 1.2rem; font-weight: bold; color: #f4f4f5; margin: 0.5rem 0; }
+    #filename { color: #38bdf8; font-size: 0.95rem; margin-bottom: 1rem; word-break: break-all; }
+    .meta {
+      display: flex;
+      gap: 1.25rem;
+      font-size: 0.85rem;
+      color: #a1a1aa;
+      margin-bottom: 1.25rem;
+    }
+    audio { width: 100%; margin-bottom: 1.25rem; }
+    .controls { display: flex; gap: 0.75rem; }
+    button {
+      background: #27272a;
+      color: #f4f4f5;
+      border: 1px solid #3f3f46;
+      padding: 0.6rem 1.1rem;
+      border-radius: 6px;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    button:hover:not(:disabled) { background: #3f3f46; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    button.ban { border-color: #7f1d1d; color: #fca5a5; }
+    button.ban:hover:not(:disabled) { background: #450a0a; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>TORRENT RADIO // P2P STREAM</h1>
+    <div id="title">Connecting to swarm...</div>
+    <div id="filename">—</div>
+
+    <div class="meta">
+      <span>Peers: <strong id="peers">0</strong></span>
+      <span>Speed: <strong id="speed">0 KB/s</strong></span>
+      <span>Track Buffered: <strong id="progress">0%</strong></span>
+      <span>Next Slot: <strong id="next">Buffering...</strong></span>
+    </div>
+
+    <audio id="player" controls autoplay></audio>
+
+    <div class="controls">
+      <button id="skipBtn">Skip Track &raquo;</button>
+      <button id="banBtn" class="ban">Ban Release</button>
+    </div>
+  </div>
+
+  <script>
+    const player = document.getElementById('player');
+    const skipBtn = document.getElementById('skipBtn');
+    const banBtn = document.getElementById('banBtn');
+
+    function reloadStream() {
+      player.src = `/api/stream?t=${Date.now()}`;
+      player.play().catch(() => {});
+    }
+
+    async function refreshStatus() {
+      try {
+        const res = await fetch('/api/status');
+        const data = await res.json();
+        document.getElementById('title').textContent = data.title;
+        document.getElementById('filename').textContent = data.filename || 'Selecting track...';
+        document.getElementById('peers').textContent = data.peers;
+        document.getElementById('speed').textContent = `${(data.downloadSpeed / 1024).toFixed(1)} KB/s`;
+        document.getElementById('progress').textContent = `${data.progress}%`;
+        document.getElementById('next').textContent = data.nextTrackReady ? 'Ready' : 'Prefetching...';
+      } catch (e) {
+        console.error('Status poll error', e);
+      }
+    }
+
+    async function triggerAction(endpoint) {
+      skipBtn.disabled = true;
+      banBtn.disabled = true;
+      document.getElementById('title').textContent = 'Switching release...';
+      try {
+        await fetch(endpoint, { method: 'POST' });
+        await refreshStatus();
+        reloadStream();
+      } finally {
+        skipBtn.disabled = false;
+        banBtn.disabled = false;
+      }
+    }
+
+    player.addEventListener('ended', () => triggerAction('/api/skip'));
+    skipBtn.addEventListener('click', () => triggerAction('/api/skip'));
+    banBtn.addEventListener('click', () => triggerAction('/api/ban'));
+
+    setInterval(refreshStatus, 2000);
+    refreshStatus().then(reloadStream);
+  </script>
+</body>
+</html>
