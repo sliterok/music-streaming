@@ -5,7 +5,8 @@ import { statements } from './db.js';
 
 const AUDIO_EXTS = new Set(['.mp3', '.m4a', '.ogg', '.flac', '.opus', '.wav']);
 const MAX_FILE_BYTES = 500 * 1024 * 1024; // 25 MB cap to skip full-album mixes
-const DEAD_TIMEOUT_MS = 6_000;
+const METADATA_TIMEOUT_MS = 5_000;
+const FIRST_FILE_DATA_TIMEOUT_MS = 40_000;
 
 export class RadioEngine {
   constructor() {
@@ -111,6 +112,8 @@ export class RadioEngine {
     return new Promise((resolve, reject) => {
       let settled = false;
       let selectedFile = null;
+      let metadataTimer = null;
+      let dataTimer = null;
 
       const torrent = this.client.add(row.magnet, {
         store: MemoryChunkStore,
@@ -120,7 +123,8 @@ export class RadioEngine {
       const failAndCleanup = (reason) => {
         if (settled) return;
         settled = true;
-        clearTimeout(watchdog);
+        clearTimeout(metadataTimer);
+        clearTimeout(dataTimer);
         if (torrent.destroyed) {
           reject(new Error(reason));
         } else {
@@ -130,14 +134,17 @@ export class RadioEngine {
         }
       };
 
-      // Must emit 'ready' AND receive first piece bytes within 20s
-      const watchdog = setTimeout(() => {
-        failAndCleanup('Timeout waiting for peers/first piece (20s)');
-      }, DEAD_TIMEOUT_MS);
+      // Watchdog 1: Wait for peers and metadata (ready event)
+      metadataTimer = setTimeout(() => {
+        failAndCleanup(`Timeout waiting for metadata (${METADATA_TIMEOUT_MS / 1000}s)`);
+      }, METADATA_TIMEOUT_MS);
 
       torrent.on('error', (err) => failAndCleanup(err.message));
 
       torrent.once('ready', () => {
+        if (settled) return;
+        clearTimeout(metadataTimer);
+
         // Deselect all pieces explicitly before picking a single track
         if (torrent.pieces.length > 0) {
           torrent.deselect(0, torrent.pieces.length - 1, false);
@@ -149,7 +156,7 @@ export class RadioEngine {
         });
 
         if (candidates.length === 0) {
-          if(torrent.files) console.log(torrent.files.map(el => [el.path, el.length]))
+          if (torrent.files) console.log(torrent.files.map(el => [el.path, el.length]));
           return failAndCleanup('No valid audio tracks under 25MB');
         }
 
@@ -159,7 +166,6 @@ export class RadioEngine {
         // If already cached in memory (e.g., instant hit), resolve immediately
         if (selectedFile.downloaded > 0) {
           settled = true;
-          clearTimeout(watchdog);
           resolve({
             dbId: row.id,
             title: row.title,
@@ -167,13 +173,19 @@ export class RadioEngine {
             file: selectedFile,
             filename: selectedFile.name
           });
+          return;
         }
+
+        // Watchdog 2: Wait for first file data chunk (download event)
+        dataTimer = setTimeout(() => {
+          failAndCleanup(`Timeout waiting for first file data (${FIRST_FILE_DATA_TIMEOUT_MS / 1000}s)`);
+        }, FIRST_FILE_DATA_TIMEOUT_MS);
       });
 
       torrent.once('download', () => {
         if (settled || !selectedFile) return;
         settled = true;
-        clearTimeout(watchdog);
+        clearTimeout(dataTimer);
         resolve({
           dbId: row.id,
           title: row.title,
