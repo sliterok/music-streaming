@@ -92,8 +92,9 @@ app.get('/api/filters', (req, res) => {
 
 app.post('/api/filter/count', (req, res) => {
   try {
-    const { genres, genre, genreMode, yearFrom, yearTo, year } = req.body || {};
+    const { genreConstructor, genres, genre, genreMode, yearFrom, yearTo, year } = req.body || {};
     const result = statements.countMatching.get({
+      genreConstructor,
       genres,
       genre,
       genreMode,
@@ -109,8 +110,16 @@ app.post('/api/filter/count', (req, res) => {
 
 app.post('/api/filter', async (req, res) => {
   try {
-    const { genres, genre, genreMode, yearFrom, yearTo, year } = req.body || {};
-    const status = await engine.setFilter({ genres, genre, genreMode, yearFrom, yearTo, year });
+    const { genreConstructor, genres, genre, genreMode, yearFrom, yearTo, year } = req.body || {};
+    const status = await engine.setFilter({
+      genreConstructor,
+      genres,
+      genre,
+      genreMode,
+      yearFrom,
+      yearTo,
+      year
+    });
     res.json(status);
   } catch (err) {
     res.status(400).json({ error: err.message });
@@ -126,6 +135,15 @@ app.post('/api/skip', async (req, res) => {
   }
 });
 
+app.post('/api/prev', async (req, res) => {
+  try {
+    const status = await engine.prev();
+    res.json(status);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
 app.post('/api/ban', async (req, res) => {
   try {
     const status = await engine.skip(true);
@@ -135,10 +153,143 @@ app.post('/api/ban', async (req, res) => {
   }
 });
 
+// Pin release
+app.post('/api/pin', (req, res) => {
+  try {
+    const { torrentId } = req.body || {};
+    const status = engine.togglePinRelease(torrentId ? parseInt(torrentId, 10) : null);
+    res.json(status);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Play History
+app.get('/api/history', (req, res) => {
+  try {
+    const limit = parseInt(req.query.limit, 10) || 50;
+    const history = statements.getPlayHistory(limit);
+    res.json({ history });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/history/play', async (req, res) => {
+  try {
+    const { historyId, torrentId, filename, pin } = req.body || {};
+    let targetTorrentId = torrentId;
+    let targetFilename = filename;
+
+    if (historyId) {
+      const item = statements.getHistoryItem(historyId);
+      if (!item) return res.status(404).json({ error: 'History item not found' });
+      targetTorrentId = item.torrent_id;
+      targetFilename = item.filename;
+    }
+
+    if (!targetTorrentId) {
+      return res.status(400).json({ error: 'Missing torrentId or historyId' });
+    }
+
+    const status = await engine.playSpecificTrack({
+      torrentId: targetTorrentId,
+      filename: targetFilename,
+      pin: Boolean(pin)
+    });
+    res.json(status);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Releases Manager
+app.get('/api/releases', (req, res) => {
+  try {
+    const { page, limit, search, status, sortBy, order } = req.query;
+    const result = statements.getReleases({
+      page,
+      limit,
+      search,
+      status,
+      sortBy,
+      order
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/releases/counts', (req, res) => {
+  try {
+    const counts = statements.getReleaseCounts();
+    res.json(counts);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/releases/:id/status', (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const { status } = req.body;
+    if (!['active', 'banned', 'dead'].includes(status)) {
+      return res.status(400).json({ error: 'Invalid status' });
+    }
+    statements.updateStatus.run(status, id);
+    res.json({ success: true, id, status });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/releases/:id/favorite', (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const isFavorite = statements.toggleFavoriteRelease(id);
+    res.json({ success: true, id, isFavorite });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Track Favorites
+app.post('/api/tracks/favorite', (req, res) => {
+  try {
+    const { title, filename, genre, year_start, year_end, torrent_id } = req.body || {};
+    const targetTitle = title || engine.currentSlot?.title;
+    const targetFilename = filename || engine.currentSlot?.filename;
+    const targetGenre = genre || engine.currentSlot?.genre;
+    const targetYearStart = year_start || engine.currentSlot?.year_start;
+    const targetYearEnd = year_end || engine.currentSlot?.year_end;
+    const targetTorrentId = torrent_id || engine.currentSlot?.dbId;
+
+    if (!targetTitle || !targetFilename) {
+      return res.status(400).json({ error: 'Missing title or filename' });
+    }
+
+    const isFavorite = statements.toggleFavoriteTrack({
+      title: targetTitle,
+      filename: targetFilename,
+      genre: targetGenre,
+      year_start: targetYearStart,
+      year_end: targetYearEnd,
+      torrent_id: targetTorrentId
+    });
+
+    res.json({ success: true, isFavorite });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 const PORT = process.env.PORT || 3000;
 
-engine.init().then(() => {
-  app.listen(PORT, () => {
-    console.log(`Torrent Radio running at http://localhost:${PORT}`);
-  });
+app.listen(PORT, () => {
+  console.log(`Torrent Radio running at http://localhost:${PORT}`);
+});
+
+engine.init().catch((err) => {
+  console.error('[Engine Init Error]', err.message);
 });

@@ -1,12 +1,12 @@
 import WebTorrent from 'webtorrent';
 import MemoryChunkStore from 'memory-chunk-store';
 import path from 'node:path';
-import { statements } from './db.js';
+import { statements, normalizeGenreQuery } from './db.js';
 
 const AUDIO_EXTS = new Set(['.mp3', '.m4a', '.ogg', '.flac', '.opus', '.wav']);
-const MAX_FILE_BYTES = 500 * 1024 * 1024; // 25 MB cap to skip full-album mixes
-const METADATA_TIMEOUT_MS = 5_000;
-const FIRST_FILE_DATA_TIMEOUT_MS = 40_000;
+const MAX_FILE_BYTES = 500 * 1024 * 1024; // 500 MB cap
+const METADATA_TIMEOUT_MS = 6_000;
+const FIRST_FILE_DATA_TIMEOUT_MS = 45_000;
 
 export class RadioEngine {
   constructor() {
@@ -14,7 +14,12 @@ export class RadioEngine {
     this.currentSlot = null;
     this.nextSlot = null;
     this.isPrefetching = false;
+    this.pinnedReleaseId = null;
+    this.pinnedFilesPlayed = new Set();
+    this.currentHistoryId = null;
+
     this.currentFilter = {
+      genreConstructor: { conjunction: 'AND', groups: [] },
       genres: [],
       genreMode: 'OR',
       yearFrom: null,
@@ -33,6 +38,7 @@ export class RadioEngine {
     }
     console.log(`[Engine] Initializing first track from ${count} active torrents...`);
     this.currentSlot = await this.#prepareSlot();
+    this.#recordHistory(this.currentSlot);
     this.prefetchNext();
   }
 
@@ -53,11 +59,33 @@ export class RadioEngine {
       });
   }
 
+  #recordHistory(slot) {
+    if (!slot) return;
+    try {
+      const info = statements.addPlayHistory.run({
+        torrent_id: slot.dbId,
+        title: slot.title,
+        filename: slot.filename,
+        genre: slot.genre ?? null,
+        year_start: slot.year_start ?? slot.year ?? null,
+        year_end: slot.year_end ?? slot.year ?? null,
+        played_at: Date.now()
+      });
+      this.currentHistoryId = info.lastInsertRowid;
+    } catch (err) {
+      console.error('[History Record Error]', err.message);
+    }
+  }
+
   async skip(banCurrent = false) {
     if (this.currentSlot) {
       if (banCurrent) {
         statements.updateStatus.run('banned', this.currentSlot.dbId);
         console.log(`[Banned] ${this.currentSlot.title}`);
+        if (this.pinnedReleaseId === this.currentSlot.dbId) {
+          this.pinnedReleaseId = null;
+          this.pinnedFilesPlayed.clear();
+        }
       }
       await this.#destroySlot(this.currentSlot);
       this.currentSlot = null;
@@ -66,9 +94,100 @@ export class RadioEngine {
     if (this.nextSlot) {
       this.currentSlot = this.nextSlot;
       this.nextSlot = null;
+      this.#recordHistory(this.currentSlot);
       this.prefetchNext();
     } else {
       this.currentSlot = await this.#prepareSlot();
+      this.#recordHistory(this.currentSlot);
+      this.prefetchNext();
+    }
+
+    return this.getStatus();
+  }
+
+  async prev() {
+    const prevItem = statements.getPreviousHistory(this.currentHistoryId);
+    if (!prevItem) {
+      throw new Error('No previous track in history.');
+    }
+
+    return await this.playSpecificTrack({
+      torrentId: prevItem.torrent_id,
+      filename: prevItem.filename,
+      isPrev: true,
+      historyId: prevItem.id
+    });
+  }
+
+  async playSpecificTrack({
+    torrentId,
+    filename = null,
+    pin = false,
+    isPrev = false,
+    historyId = null
+  } = {}) {
+    const row = statements.getTorrentById.get(torrentId);
+    if (!row) {
+      throw new Error(`Torrent with ID ${torrentId} not found.`);
+    }
+
+    if (pin) {
+      this.pinnedReleaseId = torrentId;
+      this.pinnedFilesPlayed.clear();
+    }
+
+    // Invalidate prefetch
+    if (this.nextSlot) {
+      await this.#destroySlot(this.nextSlot);
+      this.nextSlot = null;
+    }
+
+    // If current slot is different or destroyed, destroy it
+    if (this.currentSlot) {
+      await this.#destroySlot(this.currentSlot);
+      this.currentSlot = null;
+    }
+
+    this.currentSlot = await this.#loadTorrentTrack(row, { preferredFilename: filename });
+
+    if (this.pinnedReleaseId === torrentId) {
+      this.pinnedFilesPlayed.add(this.currentSlot.filename);
+    }
+
+    if (isPrev && historyId) {
+      this.currentHistoryId = historyId;
+    } else {
+      this.#recordHistory(this.currentSlot);
+    }
+
+    this.prefetchNext();
+    return this.getStatus();
+  }
+
+  togglePinRelease(targetTorrentId = null) {
+    const idToPin = targetTorrentId || this.currentSlot?.dbId;
+    if (!idToPin) {
+      throw new Error('No release currently playing to pin.');
+    }
+
+    if (this.pinnedReleaseId === idToPin) {
+      // Unpin
+      this.pinnedReleaseId = null;
+      this.pinnedFilesPlayed.clear();
+      console.log(`[Unpinned] Release ${idToPin}`);
+    } else {
+      this.pinnedReleaseId = idToPin;
+      this.pinnedFilesPlayed.clear();
+      if (this.currentSlot?.dbId === idToPin && this.currentSlot?.filename) {
+        this.pinnedFilesPlayed.add(this.currentSlot.filename);
+      }
+      console.log(`[Pinned] Release ${idToPin}`);
+    }
+
+    // Invalidate next prefetch slot so it will prepare from the pinned release
+    if (this.nextSlot) {
+      this.#destroySlot(this.nextSlot);
+      this.nextSlot = null;
       this.prefetchNext();
     }
 
@@ -76,6 +195,7 @@ export class RadioEngine {
   }
 
   async setFilter({
+    genreConstructor = null,
     genres = null,
     genre = null,
     genreMode = 'OR',
@@ -83,25 +203,7 @@ export class RadioEngine {
     yearTo = null,
     year = null
   } = {}) {
-    let targetGenres = [];
-    if (Array.isArray(genres)) {
-      targetGenres = genres;
-    } else if (typeof genres === 'string' && genres.trim()) {
-      targetGenres = genres.split(/[,/|;]/);
-    } else if (genre && typeof genre === 'string') {
-      targetGenres = [genre];
-    }
-
-    // Clean, trim, and deduplicate
-    targetGenres = Array.from(
-      new Set(
-        targetGenres
-          .map((g) => (typeof g === 'string' ? g.trim() : ''))
-          .filter((g) => g.length > 0 && g.toLowerCase() !== 'all')
-      )
-    ).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
-
-    const targetMode = String(genreMode).toUpperCase() === 'AND' ? 'AND' : 'OR';
+    const query = normalizeGenreQuery(genreConstructor || { genres, genre, genreMode });
 
     const parseYear = (val) => {
       if (val === null || val === undefined || val === '' || String(val).toLowerCase() === 'all') {
@@ -120,55 +222,45 @@ export class RadioEngine {
       targetYearTo = tmp;
     }
 
-    const changed =
-      targetMode !== this.currentFilter.genreMode ||
-      targetYearFrom !== this.currentFilter.yearFrom ||
-      targetYearTo !== this.currentFilter.yearTo ||
-      targetGenres.length !== this.currentFilter.genres.length ||
-      targetGenres.some((g, i) => g !== this.currentFilter.genres[i]);
-
-    if (!changed) {
-      return this.getStatus();
-    }
-
     // Pre-check if at least 1 torrent matches the requested filter before applying
     const matching = statements.countMatching.get({
-      genres: targetGenres,
-      genreMode: targetMode,
+      genreConstructor: query,
       yearFrom: targetYearFrom,
       yearTo: targetYearTo
     });
 
     if (!matching || matching.count === 0) {
-      const descParts = [];
-      if (targetGenres.length > 0) {
-        descParts.push(`genres=[${targetGenres.join(', ')}] (${targetMode})`);
-      }
-      if (targetYearFrom || targetYearTo) {
-        descParts.push(`years=${targetYearFrom ?? 'any'}-${targetYearTo ?? 'any'}`);
-      }
-      throw new Error(`No active releases found matching filter (${descParts.join(', ') || 'none'}).`);
+      throw new Error('No active releases found matching filter query.');
     }
 
-    const previousFilter = {
-      genres: [...this.currentFilter.genres],
-      genreMode: this.currentFilter.genreMode,
-      yearFrom: this.currentFilter.yearFrom,
-      yearTo: this.currentFilter.yearTo
-    };
+    // Extract flat genres list for status/backward compatibility
+    const flatGenres = [];
+    for (const g of query.groups) {
+      for (const item of g.genres) {
+        if (!flatGenres.includes(item)) flatGenres.push(item);
+      }
+    }
 
+    const previousFilter = { ...this.currentFilter };
     this.currentFilter = {
-      genres: targetGenres,
-      genreMode: targetMode,
+      genreConstructor: query,
+      genres: flatGenres,
+      genreMode: query.groups[0]?.operator || 'OR',
       yearFrom: targetYearFrom,
       yearTo: targetYearTo
     };
 
     console.log(
-      `[Engine] Filter changed: genres=[${this.currentFilter.genres.join(', ')}] (${this.currentFilter.genreMode}), years=${this.currentFilter.yearFrom ?? 'any'}-${this.currentFilter.yearTo ?? 'any'} (${matching.count} matches)`
+      `[Engine] Filter changed: ${query.groups.length} genre groups, years=${targetYearFrom ?? 'any'}-${targetYearTo ?? 'any'} (${matching.count} matches)`
     );
 
-    // Invalidate prefetch slot since it was prepared under the old filter
+    // If pinned, unpin on explicit global filter change so user experiences the filter
+    if (this.pinnedReleaseId) {
+      this.pinnedReleaseId = null;
+      this.pinnedFilesPlayed.clear();
+    }
+
+    // Invalidate prefetch slot
     if (this.nextSlot) {
       await this.#destroySlot(this.nextSlot);
       this.nextSlot = null;
@@ -185,16 +277,32 @@ export class RadioEngine {
 
   getStatus() {
     const slot = this.currentSlot;
+    const isReleaseFav = slot?.dbId
+      ? Boolean(statements.getTorrentById.get(slot.dbId)?.is_favorite)
+      : false;
+    const isTrackFav =
+      slot?.title && slot?.filename
+        ? statements.isTrackFavorite(slot.title, slot.filename)
+        : false;
+
     return {
+      dbId: slot?.dbId ?? null,
       title: slot?.title ?? 'Loading...',
       filename: slot?.filename ?? '',
       genre: slot?.genre ?? null,
       year: slot?.year ?? null,
+      year_start: slot?.year_start ?? slot?.year ?? null,
+      year_end: slot?.year_end ?? slot?.year ?? null,
       peers: slot?.torrent?.numPeers ?? 0,
       downloadSpeed: slot?.torrent?.downloadSpeed ?? 0,
       progress: slot?.file ? Math.round(slot.file.progress * 100) : 0,
       nextTrackReady: Boolean(this.nextSlot),
-      currentFilter: this.currentFilter
+      isPinned: Boolean(this.pinnedReleaseId),
+      pinnedReleaseId: this.pinnedReleaseId,
+      isReleaseFavorite: isReleaseFav,
+      isTrackFavorite: isTrackFav,
+      currentFilter: this.currentFilter,
+      currentHistoryId: this.currentHistoryId
     };
   }
 
@@ -203,27 +311,38 @@ export class RadioEngine {
       throw new Error('Exceeded max consecutive dead torrent retries.');
     }
 
+    // 1. PINNED RELEASE LOGIC
+    if (this.pinnedReleaseId) {
+      const row = statements.getTorrentById.get(this.pinnedReleaseId);
+      if (!row || row.status !== 'active') {
+        console.warn(`[Engine] Pinned release ${this.pinnedReleaseId} inactive, unpinning.`);
+        this.pinnedReleaseId = null;
+        this.pinnedFilesPlayed.clear();
+      } else {
+        try {
+          return await this.#loadTorrentTrack(row, { avoidFiles: this.pinnedFilesPlayed });
+        } catch (err) {
+          console.warn(`[Pinned Track Skip] ${err.message}`);
+          // If all tracks played, reset and try once more
+          this.pinnedFilesPlayed.clear();
+          return await this.#loadTorrentTrack(row, {});
+        }
+      }
+    }
+
+    // 2. RANDOM ACTIVE SELECTION UNDER FILTER
     const currentId = this.currentSlot?.dbId ?? 0;
     const nextId = this.nextSlot?.dbId ?? 0;
     const row = statements.pickRandomActive.get({
       excludeId1: currentId,
       excludeId2: nextId,
-      genres: this.currentFilter.genres,
-      genreMode: this.currentFilter.genreMode,
+      genreConstructor: this.currentFilter.genreConstructor,
       yearFrom: this.currentFilter.yearFrom,
       yearTo: this.currentFilter.yearTo
     });
 
     if (!row) {
-      const descParts = [];
-      if (this.currentFilter.genres.length > 0) {
-        descParts.push(`genres=[${this.currentFilter.genres.join(', ')}] (${this.currentFilter.genreMode})`);
-      }
-      if (this.currentFilter.yearFrom || this.currentFilter.yearTo) {
-        descParts.push(`years=${this.currentFilter.yearFrom ?? 'min'}..${this.currentFilter.yearTo ?? 'max'}`);
-      }
-      const filterDesc = descParts.join(', ') || 'none';
-      throw new Error(`No active torrents found matching active filter (${filterDesc}).`);
+      throw new Error('No active torrents found matching active filter.');
     }
 
     statements.markPlayed.run(Date.now(), row.id);
@@ -237,22 +356,55 @@ export class RadioEngine {
     }
   }
 
-  async #loadTorrentTrack(row) {
-    // Safety guard: never reload or destroy torrent currently playing in currentSlot or nextSlot
-    if (this.currentSlot?.dbId === row.id) {
-      throw new Error(`Torrent ${row.id} is already in currentSlot`);
-    }
-    if (this.nextSlot?.dbId === row.id) {
-      throw new Error(`Torrent ${row.id} is already in nextSlot`);
+  async #loadTorrentTrack(row, options = {}) {
+    // If this torrent is ALREADY loaded in currentSlot or nextSlot and we just want another file from it:
+    const activeSlot =
+      (this.currentSlot?.dbId === row.id && this.currentSlot) ||
+      (this.nextSlot?.dbId === row.id && this.nextSlot);
+
+    if (activeSlot && activeSlot.torrent && !activeSlot.torrent.destroyed) {
+      const t = activeSlot.torrent;
+      const candidates = t.files.filter((f) => {
+        const ext = path.extname(f.name).toLowerCase();
+        return AUDIO_EXTS.has(ext) && f.length > 0 && f.length <= MAX_FILE_BYTES;
+      });
+
+      if (candidates.length > 0) {
+        let picked = null;
+        if (options.preferredFilename) {
+          picked = candidates.find((f) => f.name === options.preferredFilename || f.path === options.preferredFilename);
+        }
+        if (!picked && options.avoidFiles && options.avoidFiles.size > 0) {
+          const unplayed = candidates.filter((f) => !options.avoidFiles.has(f.name) && !options.avoidFiles.has(f.path));
+          if (unplayed.length > 0) {
+            picked = unplayed[Math.floor(Math.random() * unplayed.length)];
+          }
+        }
+        if (!picked) {
+          picked = candidates[Math.floor(Math.random() * candidates.length)];
+        }
+
+        picked.select();
+        return {
+          dbId: row.id,
+          title: row.title,
+          genre: row.genre ?? null,
+          year: row.year ?? null,
+          year_start: row.year_start ?? row.year ?? null,
+          year_end: row.year_end ?? row.year ?? null,
+          torrent: t,
+          file: picked,
+          filename: picked.name
+        };
+      }
     }
 
-    // Remove existing duplicate torrent instance in client if present (e.g. from a previous aborted attempt)
+    // Remove existing duplicate torrent instance in client if present and not currently active
     const existing = await this.client.get(row.magnet);
     if (existing && !existing.destroyed) {
-      if (this.currentSlot?.torrent === existing || this.nextSlot?.torrent === existing) {
-        throw new Error(`Torrent instance for ${row.id} is actively playing/prefetched; cannot destroy`);
+      if (this.currentSlot?.torrent !== existing && this.nextSlot?.torrent !== existing) {
+        await new Promise((resolve) => existing.destroy({ destroyStore: true }, () => resolve()));
       }
-      await new Promise((resolve) => existing.destroy({ destroyStore: true }, () => resolve()));
     }
 
     return new Promise((resolve, reject) => {
@@ -280,7 +432,7 @@ export class RadioEngine {
         }
       };
 
-      // Watchdog 1: Wait for peers and metadata (ready event)
+      // Watchdog 1: Wait for peers and metadata
       metadataTimer = setTimeout(() => {
         failAndCleanup(`Timeout waiting for metadata (${METADATA_TIMEOUT_MS / 1000}s)`);
       }, METADATA_TIMEOUT_MS);
@@ -291,7 +443,6 @@ export class RadioEngine {
         if (settled) return;
         clearTimeout(metadataTimer);
 
-        // Deselect all pieces explicitly before picking a single track
         if (torrent.pieces.length > 0) {
           torrent.deselect(0, torrent.pieces.length - 1, false);
         }
@@ -302,47 +453,60 @@ export class RadioEngine {
         });
 
         if (candidates.length === 0) {
-          if (torrent.files) console.log(torrent.files.map(el => [el.path, el.length]));
-          return failAndCleanup('No valid audio tracks under 25MB');
+          return failAndCleanup('No valid audio tracks under 500MB');
         }
 
-        selectedFile = candidates[Math.floor(Math.random() * candidates.length)];
+        // Pick preferred or avoid already played
+        if (options.preferredFilename) {
+          selectedFile = candidates.find(
+            (f) => f.name === options.preferredFilename || f.path === options.preferredFilename
+          );
+        }
+
+        if (!selectedFile && options.avoidFiles && options.avoidFiles.size > 0) {
+          const unplayed = candidates.filter(
+            (f) => !options.avoidFiles.has(f.name) && !options.avoidFiles.has(f.path)
+          );
+          if (unplayed.length > 0) {
+            selectedFile = unplayed[Math.floor(Math.random() * unplayed.length)];
+          }
+        }
+
+        if (!selectedFile) {
+          selectedFile = candidates[Math.floor(Math.random() * candidates.length)];
+        }
+
         selectedFile.select();
 
-        // If already cached in memory (e.g., instant hit), resolve immediately
+        const resultSlot = {
+          dbId: row.id,
+          title: row.title,
+          genre: row.genre ?? null,
+          year: row.year ?? null,
+          year_start: row.year_start ?? row.year ?? null,
+          year_end: row.year_end ?? row.year ?? null,
+          torrent,
+          file: selectedFile,
+          filename: selectedFile.name
+        };
+
         if (selectedFile.downloaded > 0) {
           settled = true;
-          resolve({
-            dbId: row.id,
-            title: row.title,
-            genre: row.genre ?? null,
-            year: row.year ?? null,
-            torrent,
-            file: selectedFile,
-            filename: selectedFile.name
-          });
+          resolve(resultSlot);
           return;
         }
 
-        // Watchdog 2: Wait for first file data chunk (download event)
+        // Watchdog 2: Wait for first file data chunk
         dataTimer = setTimeout(() => {
           failAndCleanup(`Timeout waiting for first file data (${FIRST_FILE_DATA_TIMEOUT_MS / 1000}s)`);
         }, FIRST_FILE_DATA_TIMEOUT_MS);
 
-        const onDownload = (bytes) => {
+        const onDownload = () => {
           if (settled) return;
           settled = true;
           clearTimeout(dataTimer);
           torrent.removeListener('download', onDownload);
-          resolve({
-            dbId: row.id,
-            title: row.title,
-            genre: row.genre ?? null,
-            year: row.year ?? null,
-            torrent,
-            file: selectedFile,
-            filename: selectedFile.name
-          });
+          resolve(resultSlot);
         };
 
         torrent.on('download', onDownload);

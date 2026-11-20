@@ -3,571 +3,1510 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Niche Hardcore Torrent Radio</title>
+  <title>Torrent Radio // Hardcore & Electronic</title>
   <style>
-    body {
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      background: #0d0d0f;
-      color: #e4e4e7;
-      max-width: 720px;
-      margin: 2.5rem auto;
-      padding: 0 1.25rem;
+    :root {
+      --bg: #0d0d11;
+      --card-bg: #16161b;
+      --panel-bg: #1c1c23;
+      --border: #2c2c36;
+      --border-focus: #38bdf8;
+      --text: #e4e4e7;
+      --text-muted: #a1a1aa;
+      --text-dim: #71717a;
+      --accent: #38bdf8;
+      --accent-hover: #0ea5e9;
+      --accent-active: #0284c7;
+      --danger: #ef4444;
+      --danger-bg: #450a0a;
+      --success: #22c55e;
+      --warning: #f59e0b;
+      --pinned: #f59e0b;
+      --heart: #f43f5e;
     }
-    .card {
-      background: #18181b;
-      border: 1px solid #27272a;
-      border-radius: 8px;
-      padding: 1.5rem;
-    }
-    h1 { font-size: 1.1rem; color: #a1a1aa; margin-top: 0; letter-spacing: 0.05em; }
-    #title { font-size: 1.2rem; font-weight: bold; color: #f4f4f5; margin: 0.5rem 0; }
-    #filename { color: #38bdf8; font-size: 0.92rem; margin-bottom: 1rem; word-break: break-all; }
 
-    /* Filter Panel */
-    .filter-panel {
-      background: #121215;
-      border: 1px solid #27272a;
-      border-radius: 6px;
-      padding: 1rem;
-      margin-bottom: 1.25rem;
-      display: flex;
-      flex-direction: column;
-      gap: 0.85rem;
+    * { box-sizing: border-box; }
+    body {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      background: var(--bg);
+      color: var(--text);
+      max-width: 820px;
+      margin: 1.5rem auto 3rem auto;
+      padding: 0 1rem;
+      line-height: 1.45;
     }
-    .filter-header {
+
+    /* Tabs Header */
+    .app-header {
       display: flex;
       justify-content: space-between;
       align-items: center;
+      margin-bottom: 1rem;
       flex-wrap: wrap;
       gap: 0.5rem;
     }
-    .filter-label {
-      font-size: 0.85rem;
-      color: #e4e4e7;
+    .app-title {
+      font-size: 1.05rem;
+      font-weight: 700;
+      color: var(--text-muted);
+      letter-spacing: 0.05em;
+    }
+    .nav-tabs {
+      display: flex;
+      gap: 0.35rem;
+      background: var(--card-bg);
+      padding: 0.3rem;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      flex-wrap: wrap;
+    }
+    .nav-tab {
+      background: transparent;
+      border: none;
+      color: var(--text-muted);
+      padding: 0.35rem 0.75rem;
+      border-radius: 6px;
+      cursor: pointer;
+      font-family: inherit;
+      font-size: 0.8rem;
+      transition: all 0.15s ease;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.3rem;
+    }
+    .nav-tab:hover { color: var(--text); background: var(--panel-bg); }
+    .nav-tab.active { background: var(--accent-active); color: #fff; font-weight: 600; }
+    .tab-badge {
+      font-size: 0.7rem;
+      background: rgba(0,0,0,0.3);
+      padding: 0.1rem 0.4rem;
+      border-radius: 10px;
+    }
+
+    .tab-content { display: none; }
+    .tab-content.active { display: block; }
+
+    /* Card Wrapper */
+    .card {
+      background: var(--card-bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1.25rem;
+      box-shadow: 0 4px 20px rgba(0,0,0,0.35);
+    }
+
+    /* Player View */
+    .player-header {
+      margin-bottom: 1rem;
+    }
+    .release-tagline {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+      margin-bottom: 0.25rem;
+    }
+    .pin-badge {
+      display: none;
+      background: #78350f;
+      color: #fde68a;
+      border: 1px solid #b45309;
+      font-size: 0.7rem;
+      padding: 0.15rem 0.45rem;
+      border-radius: 4px;
       font-weight: 600;
     }
-    .filter-badge {
-      font-size: 0.75rem;
-      background: #27272a;
-      color: #38bdf8;
-      padding: 0.15rem 0.5rem;
-      border-radius: 4px;
-      font-weight: normal;
+    .pin-badge.visible { display: inline-flex; align-items: center; gap: 0.25rem; }
+    #trackTitle {
+      font-size: 1.15rem;
+      font-weight: bold;
+      color: #fff;
+      margin: 0.2rem 0;
+      word-break: break-word;
     }
-    .mode-group {
+    #trackFilename {
+      color: var(--accent);
+      font-size: 0.88rem;
+      margin-bottom: 0.5rem;
+      word-break: break-all;
+    }
+    .track-meta-row {
+      display: flex;
+      gap: 0.85rem;
+      font-size: 0.78rem;
+      color: var(--text-muted);
+      flex-wrap: wrap;
+      margin-bottom: 0.85rem;
+    }
+    .track-meta-row strong { color: var(--text); }
+
+    /* Waveform / Soundcloud bar chart */
+    .waveform-container {
+      background: #111115;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.75rem 1rem 0.5rem 1rem;
+      margin-bottom: 1rem;
+      cursor: pointer;
+      user-select: none;
+    }
+    .waveform-bars {
+      display: flex;
+      align-items: flex-end;
+      gap: 3px;
+      height: 48px;
+      margin-bottom: 0.4rem;
+    }
+    .waveform-bar {
+      flex: 1;
+      min-width: 2px;
+      background: #2a2a34;
+      border-radius: 2px;
+      transition: background 0.1s ease;
+    }
+    .waveform-bar.buffered { background: #0e7490; }
+    .waveform-bar.played { background: var(--accent); }
+    .waveform-time {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.75rem;
+      color: var(--text-dim);
+    }
+
+    /* Player Controls */
+    .player-controls {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+      margin-bottom: 1rem;
+    }
+    .control-group {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+    button {
+      background: var(--panel-bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 0.45rem 0.85rem;
+      border-radius: 6px;
+      cursor: pointer;
+      font-family: inherit;
+      font-size: 0.82rem;
       display: inline-flex;
+      align-items: center;
+      gap: 0.3rem;
+      transition: all 0.15s ease;
+    }
+    button:hover:not(:disabled) { background: #272733; border-color: #3f3f4e; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    button.primary { background: var(--accent-active); border-color: var(--accent-hover); color: #fff; font-weight: 600; }
+    button.primary:hover:not(:disabled) { background: var(--accent-hover); }
+    button.btn-play {
+      font-size: 1rem;
+      padding: 0.5rem 1.1rem;
+    }
+    button.btn-pin.pinned {
+      background: #78350f;
+      border-color: #b45309;
+      color: #fef08a;
+      font-weight: 600;
+    }
+    button.btn-fav.active {
+      color: var(--heart);
+      border-color: #fda4af;
+      background: #4c0519;
+    }
+    button.ban { border-color: #7f1d1d; color: #fca5a5; }
+    button.ban:hover:not(:disabled) { background: var(--danger-bg); }
+
+    /* Volume */
+    .volume-control {
+      display: flex;
       align-items: center;
       gap: 0.4rem;
       font-size: 0.8rem;
-      color: #a1a1aa;
+      color: var(--text-muted);
     }
-    .mode-toggle {
-      display: inline-flex;
-      border-radius: 5px;
-      border: 1px solid #3f3f46;
-      overflow: hidden;
-    }
-    .mode-btn {
-      background: #27272a;
-      color: #a1a1aa;
-      border: none;
-      padding: 0.25rem 0.65rem;
-      font-size: 0.75rem;
-      cursor: pointer;
-      font-family: inherit;
-    }
-    .mode-btn.active {
-      background: #0284c7;
-      color: #ffffff;
-      font-weight: bold;
-    }
-
-    #genreSearch {
-      background: #1c1c20;
-      border: 1px solid #3f3f46;
-      color: #f4f4f5;
-      font-family: inherit;
-      font-size: 0.82rem;
-      padding: 0.4rem 0.7rem;
-      border-radius: 5px;
-      width: 100%;
-      box-sizing: border-box;
+    .volume-slider {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 70px;
+      height: 4px;
+      background: #333340;
+      border-radius: 2px;
       outline: none;
+      cursor: pointer;
     }
-    #genreSearch:focus { border-color: #38bdf8; }
+    .volume-slider::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      background: var(--accent);
+      cursor: pointer;
+    }
 
-    .genre-pills {
+    /* Diagnostics Bar */
+    .diagnostics-bar {
       display: flex;
-      flex-wrap: wrap;
-      gap: 0.35rem;
-      max-height: 125px;
-      overflow-y: auto;
-      padding: 0.4rem;
-      background: #17171c;
-      border-radius: 5px;
-      border: 1px solid #27272a;
-    }
-    .genre-pills::-webkit-scrollbar { width: 6px; }
-    .genre-pills::-webkit-scrollbar-thumb { background: #3f3f46; border-radius: 3px; }
-
-    .genre-pill {
+      gap: 1rem;
+      background: #111116;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.5rem 0.85rem;
       font-size: 0.75rem;
-      padding: 0.22rem 0.55rem;
-      border-radius: 4px;
-      background: #222228;
-      border: 1px solid #33333d;
-      color: #a1a1aa;
-      cursor: pointer;
-      user-select: none;
-      transition: all 0.12s ease;
-      white-space: nowrap;
-    }
-    .genre-pill:hover {
-      background: #2a2a32;
-      color: #f4f4f5;
-      border-color: #52525b;
-    }
-    .genre-pill.selected {
-      background: #0369a1;
-      border-color: #38bdf8;
-      color: #f0f9ff;
-      font-weight: 600;
-    }
-
-    /* Year Range */
-    .year-row {
-      display: flex;
-      align-items: center;
-      gap: 0.6rem;
+      color: var(--text-muted);
       flex-wrap: wrap;
-      font-size: 0.85rem;
-      color: #a1a1aa;
+      margin-bottom: 1rem;
     }
-    select {
-      background: #27272a;
-      color: #f4f4f5;
-      border: 1px solid #3f3f46;
-      padding: 0.35rem 0.65rem;
-      border-radius: 5px;
-      font-family: inherit;
-      font-size: 0.82rem;
-      cursor: pointer;
-      outline: none;
+    .diagnostics-bar span { display: inline-flex; align-items: center; gap: 0.3rem; }
+    .status-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--success);
+      display: inline-block;
     }
-    select:focus { border-color: #38bdf8; }
+    .status-dot.buffering { background: var(--warning); animation: pulse 1s infinite; }
+    @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
 
-    /* Action bar */
-    .filter-actions {
+    /* Mini Filter Strip in Player */
+    .player-filter-strip {
+      background: #111115;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.6rem 0.85rem;
       display: flex;
       justify-content: space-between;
       align-items: center;
       flex-wrap: wrap;
       gap: 0.5rem;
-      padding-top: 0.5rem;
-      border-top: 1px solid #222226;
+      font-size: 0.78rem;
+      color: var(--text-muted);
     }
-    .filter-stats {
-      font-size: 0.8rem;
-      color: #38bdf8;
-    }
-    .btn-row {
+    .filter-inline-controls {
       display: flex;
+      align-items: center;
       gap: 0.5rem;
-    }
-
-    .meta {
-      display: flex;
-      gap: 1.1rem;
-      font-size: 0.82rem;
-      color: #a1a1aa;
-      margin-bottom: 1.25rem;
       flex-wrap: wrap;
     }
-    .meta strong { color: #e4e4e7; }
-    audio { width: 100%; margin-bottom: 1.25rem; }
-    .controls { display: flex; gap: 0.75rem; }
-    button {
-      background: #27272a;
-      color: #f4f4f5;
-      border: 1px solid #3f3f46;
-      padding: 0.55rem 1rem;
-      border-radius: 6px;
-      cursor: pointer;
+    select, input[type="text"] {
+      background: var(--panel-bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 0.3rem 0.55rem;
+      border-radius: 5px;
       font-family: inherit;
-      font-size: 0.85rem;
-      transition: background 0.15s ease;
-    }
-    button:hover:not(:disabled) { background: #3f3f46; }
-    button:disabled { opacity: 0.5; cursor: not-allowed; }
-    button.primary {
-      background: #0284c7;
-      border-color: #0369a1;
-      color: #ffffff;
-      font-weight: 600;
-    }
-    button.primary:hover:not(:disabled) { background: #0369a1; }
-    button.small {
-      padding: 0.25rem 0.55rem;
-      font-size: 0.75rem;
-      border-radius: 4px;
-    }
-    button.ban { border-color: #7f1d1d; color: #fca5a5; }
-    button.ban:hover:not(:disabled) { background: #450a0a; }
-
-    .active-filter-summary {
       font-size: 0.78rem;
-      color: #71717a;
-      margin-top: -0.5rem;
-      margin-bottom: 1rem;
-      word-break: break-all;
+      outline: none;
     }
-    .active-filter-summary span { color: #a1a1aa; }
+    select:focus, input[type="text"]:focus { border-color: var(--border-focus); }
+
+    /* History View */
+    .history-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 0.75rem;
+    }
+    .history-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.45rem;
+      max-height: 520px;
+      overflow-y: auto;
+      padding-right: 0.3rem;
+    }
+    .history-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: var(--panel-bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.5rem 0.75rem;
+      gap: 0.5rem;
+    }
+    .history-info { flex: 1; min-width: 0; }
+    .history-title {
+      font-size: 0.82rem;
+      font-weight: 600;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .history-sub {
+      font-size: 0.72rem;
+      color: var(--text-dim);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .history-actions {
+      display: flex;
+      align-items: center;
+      gap: 0.35rem;
+      flex-shrink: 0;
+    }
+
+    /* Releases Manager View */
+    .manager-filters {
+      display: flex;
+      flex-direction: column;
+      gap: 0.65rem;
+      margin-bottom: 1rem;
+    }
+    .status-pills {
+      display: flex;
+      gap: 0.35rem;
+      flex-wrap: wrap;
+    }
+    .status-pill {
+      background: var(--panel-bg);
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+      font-size: 0.75rem;
+      padding: 0.25rem 0.6rem;
+      border-radius: 5px;
+      cursor: pointer;
+    }
+    .status-pill.active {
+      background: var(--accent-active);
+      color: #fff;
+      font-weight: 600;
+      border-color: var(--accent-hover);
+    }
+    .manager-search-row {
+      display: flex;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+    }
+    #releaseSearch { flex: 1; min-width: 180px; }
+    .releases-scroll-container {
+      max-height: 560px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+      padding-right: 0.3rem;
+    }
+    .release-card {
+      background: var(--panel-bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.65rem 0.85rem;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.75rem;
+      transition: border-color 0.12s ease;
+    }
+    .release-card:hover { border-color: #3f3f50; }
+    .release-info { flex: 1; min-width: 0; }
+    .release-card-title {
+      font-size: 0.85rem;
+      font-weight: 600;
+      color: var(--text);
+      word-break: break-word;
+    }
+    .release-card-meta {
+      font-size: 0.72rem;
+      color: var(--text-muted);
+      margin-top: 0.2rem;
+      display: flex;
+      gap: 0.6rem;
+      flex-wrap: wrap;
+    }
+    .badge-status {
+      padding: 0.1rem 0.4rem;
+      border-radius: 4px;
+      font-size: 0.68rem;
+      text-transform: uppercase;
+      font-weight: bold;
+    }
+    .badge-status.active { background: #064e3b; color: #a7f3d0; }
+    .badge-status.banned { background: #7f1d1d; color: #fecaca; }
+    .badge-status.dead { background: #78350f; color: #fef08a; }
+
+    /* Genre Constructor View */
+    .constructor-top-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 1rem;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+    }
+    .constructor-groups {
+      display: flex;
+      flex-direction: column;
+      gap: 0.85rem;
+      margin-bottom: 1rem;
+    }
+    .constructor-group {
+      background: var(--panel-bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.85rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.6rem;
+    }
+    .group-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .group-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.35rem;
+      min-height: 32px;
+      background: #131317;
+      border: 1px dashed var(--border);
+      border-radius: 5px;
+      padding: 0.4rem;
+    }
+    .constructor-pill {
+      background: #0284c7;
+      color: #fff;
+      font-size: 0.72rem;
+      padding: 0.2rem 0.5rem;
+      border-radius: 4px;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.3rem;
+    }
+    .constructor-pill span { cursor: pointer; font-weight: bold; opacity: 0.8; }
+    .constructor-pill span:hover { opacity: 1; }
+    .between-groups-divider {
+      text-align: center;
+      font-size: 0.75rem;
+      color: var(--accent);
+      font-weight: bold;
+      letter-spacing: 0.1em;
+      position: relative;
+    }
+    .preview-box {
+      background: #121217;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.6rem 0.85rem;
+      font-size: 0.78rem;
+      color: #38bdf8;
+      word-break: break-all;
+      margin-bottom: 1rem;
+    }
+    .scroll-loader {
+      text-align: center;
+      padding: 1rem;
+      font-size: 0.8rem;
+      color: var(--text-dim);
+    }
   </style>
 </head>
 <body>
-  <div class="card">
-    <h1>TORRENT RADIO // P2P STREAM</h1>
+  <div class="app-header">
+    <div class="app-title">TORRENT RADIO // P2P AUDIO</div>
+    <div class="nav-tabs">
+      <button type="button" class="nav-tab active" data-tab="tabPlayer">📻 Player</button>
+      <button type="button" class="nav-tab" data-tab="tabHistory">📜 History <span class="tab-badge" id="historyCountBadge">0</span></button>
+      <button type="button" class="nav-tab" data-tab="tabReleases">🗄️ Releases <span class="tab-badge" id="releasesCountBadge">2.4k</span></button>
+      <button type="button" class="nav-tab" data-tab="tabConstructor">🧩 Constructor</button>
+    </div>
+  </div>
 
-    <div class="filter-panel">
-      <div class="filter-header">
-        <div class="filter-label">
-          Genres <span id="genreCountBadge" class="filter-badge">All</span>
+  <!-- Hidden native audio element -->
+  <audio id="audioElement" preload="auto"></audio>
+
+  <!-- TAB 1: PLAYER -->
+  <div id="tabPlayer" class="tab-content active">
+    <div class="card">
+      <div class="player-header">
+        <div class="release-tagline">
+          <span class="pin-badge" id="playerPinBadge">📌 PINNED RELEASE</span>
+          <span id="activeFilterBadge" style="font-size: 0.72rem; color: var(--text-dim);">Filter: All</span>
         </div>
-        <div class="mode-group">
-          <span>Combine:</span>
-          <div class="mode-toggle">
-            <button type="button" class="mode-btn active" id="modeOR">OR (Any)</button>
-            <button type="button" class="mode-btn" id="modeAND">AND (All)</button>
-          </div>
-          <button type="button" class="small" id="clearGenresBtn">Clear</button>
+        <div id="trackTitle">Connecting to BitTorrent swarm...</div>
+        <div id="trackFilename">—</div>
+        <div class="track-meta-row">
+          <span>Genre: <strong id="trackGenre">—</strong></span>
+          <span>Years: <strong id="trackYear">—</strong></span>
+          <span>Peers: <strong id="peers">0</strong></span>
+          <span>Speed: <strong id="speed">0 KB/s</strong></span>
+          <span>Prefetch: <strong id="prefetchStatus">Buffering...</strong></span>
         </div>
       </div>
 
-      <input type="text" id="genreSearch" placeholder="Filter genres list (e.g. Gabber, Breakcore, Speedcore)..." autocomplete="off" />
-
-      <div class="genre-pills" id="genrePills">
-        <!-- Dynamically populated canonical genres -->
+      <!-- Waveform / Soundcloud buffer bar -->
+      <div class="waveform-container" id="waveformContainer" title="Click to seek">
+        <div class="waveform-bars" id="waveformBars">
+          <!-- 50 vertical bars dynamically updated -->
+        </div>
+        <div class="waveform-time">
+          <span id="timeCurrent">00:00</span>
+          <span id="bufferInfo">Buffered: 0%</span>
+          <span id="timeDuration">00:00</span>
+        </div>
       </div>
 
-      <div class="year-row">
-        <label>Years:</label>
-        <select id="yearFrom">
-          <option value="">From (Any)</option>
-        </select>
-        <span>to</span>
-        <select id="yearTo">
-          <option value="">To (Any)</option>
-        </select>
-        <button type="button" class="small" id="clearYearsBtn">Clear</button>
+      <!-- Custom Player Controls -->
+      <div class="player-controls">
+        <div class="control-group">
+          <button type="button" id="prevBtn" title="Previous Track">⏮ Prev</button>
+          <button type="button" class="primary btn-play" id="playBtn">▶ Play</button>
+          <button type="button" id="skipBtn" title="Next Track">Next ⏭</button>
+        </div>
+
+        <div class="control-group">
+          <button type="button" id="pinBtn" class="btn-pin" title="Pin playback to this release only">📌 Pin Release</button>
+          <button type="button" id="favSongBtn" class="btn-fav" title="Favorite this song">♡ Song</button>
+          <button type="button" id="favReleaseBtn" class="btn-fav" title="Favorite this release">♡ Release</button>
+          <button type="button" id="banBtn" class="ban" title="Ban release">🚫 Ban</button>
+        </div>
+
+        <div class="volume-control">
+          <span>🔊</span>
+          <input type="range" id="volumeSlider" class="volume-slider" min="0" max="1" step="0.05" value="0.9" />
+        </div>
       </div>
 
-      <div class="filter-actions">
-        <div class="filter-stats" id="filterStats">Loading matches...</div>
-        <div class="btn-row">
-          <button type="button" class="small" id="resetAllBtn">Reset All</button>
-          <button type="button" class="primary small" id="applyBtn">Apply Filter</button>
+      <!-- Diagnostics Bar -->
+      <div class="diagnostics-bar">
+        <span><i class="status-dot" id="swarmDot"></i> <span id="swarmStatusText">Swarm connected</span></span>
+        <span>Track Buffer: <strong id="progressText">0%</strong></span>
+        <span>BitTorrent Chunk Store: <strong id="storeText">In-Memory RAM</strong></span>
+      </div>
+
+      <!-- Inline Year Range Filter Strip -->
+      <div class="player-filter-strip">
+        <span>Filter Year Range:</span>
+        <div class="filter-inline-controls">
+          <select id="quickYearFrom"><option value="">From (Any)</option></select>
+          <span>to</span>
+          <select id="quickYearTo"><option value="">To (Any)</option></select>
+          <button type="button" id="quickApplyYearBtn" class="small">Apply</button>
+          <button type="button" id="quickClearYearBtn" class="small">Reset</button>
         </div>
       </div>
     </div>
+  </div>
 
-    <div id="title">Connecting to swarm...</div>
-    <div id="filename">—</div>
-    <div class="active-filter-summary" id="activeFilterSummary">Active filter: <span>None (All Torrents)</span></div>
-
-    <div class="meta">
-      <span>Genre: <strong id="trackGenre">—</strong></span>
-      <span>Year: <strong id="trackYear">—</strong></span>
-      <span>Peers: <strong id="peers">0</strong></span>
-      <span>Speed: <strong id="speed">0 KB/s</strong></span>
-      <span>Buffered: <strong id="progress">0%</strong></span>
-      <span>Next: <strong id="next">Buffering...</strong></span>
+  <!-- TAB 2: HISTORY -->
+  <div id="tabHistory" class="tab-content">
+    <div class="card">
+      <div class="history-header">
+        <h3 style="margin: 0; font-size: 0.95rem;">Recently Played Tracks</h3>
+        <button type="button" id="refreshHistoryBtn" class="small">🔄 Refresh</button>
+      </div>
+      <div class="history-list" id="historyList">
+        <div class="scroll-loader">Loading history...</div>
+      </div>
     </div>
+  </div>
 
-    <audio id="player" controls autoplay></audio>
+  <!-- TAB 3: RELEASES MANAGER -->
+  <div id="tabReleases" class="tab-content">
+    <div class="card">
+      <div class="manager-filters">
+        <div class="status-pills">
+          <button type="button" class="status-pill active" data-status="all">All (<span id="countAll">0</span>)</button>
+          <button type="button" class="status-pill" data-status="active">Active (<span id="countActive">0</span>)</button>
+          <button type="button" class="status-pill" data-status="favorites">Favorites (<span id="countFavs">0</span>)</button>
+          <button type="button" class="status-pill" data-status="banned">Banned (<span id="countBanned">0</span>)</button>
+          <button type="button" class="status-pill" data-status="dead">Dead (<span id="countDead">0</span>)</button>
+        </div>
 
-    <div class="controls">
-      <button id="skipBtn">Skip Track &raquo;</button>
-      <button id="banBtn" class="ban">Ban Release</button>
+        <div class="manager-search-row">
+          <input type="text" id="releaseSearch" placeholder="Search releases by artist, title, genre..." autocomplete="off" />
+          <select id="releaseSort">
+            <option value="title:asc">Title (A → Z)</option>
+            <option value="title:desc">Title (Z → A)</option>
+            <option value="year:desc">Year (Newest)</option>
+            <option value="year:asc">Year (Oldest)</option>
+            <option value="last_played:desc">Recently Played</option>
+            <option value="status:asc">Status</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="releases-scroll-container" id="releasesList">
+        <!-- Infinite scroll list items -->
+      </div>
+      <div id="releasesLoader" class="scroll-loader" style="display: none;">Loading more releases...</div>
+    </div>
+  </div>
+
+  <!-- TAB 4: GENRE CONSTRUCTOR -->
+  <div id="tabConstructor" class="tab-content">
+    <div class="card">
+      <div class="constructor-top-bar">
+        <div style="font-size: 0.85rem; font-weight: 600;">Genre Query Constructor</div>
+        <div style="display: flex; align-items: center; gap: 0.4rem; font-size: 0.8rem;">
+          <span>Combine Groups:</span>
+          <select id="constructorConjunction">
+            <option value="AND">AND (All groups must match)</option>
+            <option value="OR">OR (Any group can match)</option>
+          </select>
+          <button type="button" id="addGroupBtn" class="small primary">+ Add Group</button>
+        </div>
+      </div>
+
+      <div class="constructor-groups" id="constructorGroupsContainer">
+        <!-- Group cards populated dynamically -->
+      </div>
+
+      <div class="preview-box">
+        <div>Query Expression: <strong id="constructorPreviewStr">All genres</strong></div>
+        <div style="margin-top: 0.25rem;">Matches: <span id="constructorMatchStats">Calculating...</span></div>
+      </div>
+
+      <div style="display: flex; justify-content: space-between; align-items: center;">
+        <button type="button" id="resetConstructorBtn">Reset Constructor</button>
+        <button type="button" id="applyConstructorBtn" class="primary">Apply Query to Radio</button>
+      </div>
     </div>
   </div>
 
   <script>
-    const player = document.getElementById('player');
-    const skipBtn = document.getElementById('skipBtn');
-    const banBtn = document.getElementById('banBtn');
-    const applyBtn = document.getElementById('applyBtn');
-    const resetAllBtn = document.getElementById('resetAllBtn');
-    const clearGenresBtn = document.getElementById('clearGenresBtn');
-    const clearYearsBtn = document.getElementById('clearYearsBtn');
-    const modeOR = document.getElementById('modeOR');
-    const modeAND = document.getElementById('modeAND');
-    const genreSearch = document.getElementById('genreSearch');
-    const genrePills = document.getElementById('genrePills');
-    const yearFrom = document.getElementById('yearFrom');
-    const yearTo = document.getElementById('yearTo');
-    const filterStats = document.getElementById('filterStats');
-    const genreCountBadge = document.getElementById('genreCountBadge');
-    const activeFilterSummary = document.getElementById('activeFilterSummary');
+    // State
+    const state = {
+      currentSlot: null,
+      isPlaying: false,
+      isPinned: false,
+      pinnedReleaseId: null,
+      availableGenres: [],
+      availableYears: [],
+      constructor: {
+        conjunction: 'AND',
+        groups: []
+      },
+      // Releases pagination
+      releases: {
+        page: 1,
+        limit: 30,
+        status: 'all',
+        search: '',
+        sortBy: 'title',
+        order: 'asc',
+        totalPages: 1,
+        isLoading: false
+      }
+    };
 
-    let allGenres = [];
-    let allYears = [];
-    let selectedGenres = new Set();
-    let currentMode = 'OR';
-    let countDebounceTimer = null;
+    // Elements
+    const audio = document.getElementById('audioElement');
+    const playBtn = document.getElementById('playBtn');
+    const skipBtn = document.getElementById('skipBtn');
+    const prevBtn = document.getElementById('prevBtn');
+    const pinBtn = document.getElementById('pinBtn');
+    const favSongBtn = document.getElementById('favSongBtn');
+    const favReleaseBtn = document.getElementById('favReleaseBtn');
+    const banBtn = document.getElementById('banBtn');
+    const volumeSlider = document.getElementById('volumeSlider');
+
+    const trackTitle = document.getElementById('trackTitle');
+    const trackFilename = document.getElementById('trackFilename');
+    const trackGenre = document.getElementById('trackGenre');
+    const trackYear = document.getElementById('trackYear');
+    const peersEl = document.getElementById('peers');
+    const speedEl = document.getElementById('speed');
+    const prefetchEl = document.getElementById('prefetchStatus');
+    const playerPinBadge = document.getElementById('playerPinBadge');
+    const activeFilterBadge = document.getElementById('activeFilterBadge');
+    const swarmDot = document.getElementById('swarmDot');
+    const swarmStatusText = document.getElementById('swarmStatusText');
+    const progressText = document.getElementById('progressText');
+
+    const waveformBars = document.getElementById('waveformBars');
+    const waveformContainer = document.getElementById('waveformContainer');
+    const timeCurrent = document.getElementById('timeCurrent');
+    const timeDuration = document.getElementById('timeDuration');
+    const bufferInfo = document.getElementById('bufferInfo');
+
+    const quickYearFrom = document.getElementById('quickYearFrom');
+    const quickYearTo = document.getElementById('quickYearTo');
+    const quickApplyYearBtn = document.getElementById('quickApplyYearBtn');
+    const quickClearYearBtn = document.getElementById('quickClearYearBtn');
+
+    // Create 50 waveform bars
+    const BAR_COUNT = 50;
+    const barElements = [];
+    const barHeights = [];
+    for (let i = 0; i < BAR_COUNT; i++) {
+      const bar = document.createElement('div');
+      bar.className = 'waveform-bar';
+      // Pseudo-random aesthetic waveform heights
+      const h = Math.floor(18 + 28 * Math.abs(Math.sin((i / BAR_COUNT) * Math.PI * 3 + Math.sin(i * 0.7))));
+      barHeights.push(h);
+      bar.style.height = `${h}px`;
+      waveformBars.appendChild(bar);
+      barElements.push(bar);
+    }
+
+    // Audio Playback & Waveform Seeking
+    function formatTime(seconds) {
+      if (!seconds || isNaN(seconds) || seconds < 0) return '00:00';
+      const m = Math.floor(seconds / 60);
+      const s = Math.floor(seconds % 60);
+      return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+    }
 
     function reloadStream() {
-      player.src = `/api/stream?t=${Date.now()}`;
-      player.play().catch(() => {});
+      audio.src = `/api/stream?t=${Date.now()}`;
+      audio.play().then(() => {
+        state.isPlaying = true;
+        playBtn.textContent = '⏸ Pause';
+      }).catch(() => {
+        state.isPlaying = false;
+        playBtn.textContent = '▶ Play';
+      });
     }
 
-    function updateBadge() {
-      if (selectedGenres.size === 0) {
-        genreCountBadge.textContent = 'All';
+    playBtn.addEventListener('click', () => {
+      if (audio.paused) {
+        audio.play().then(() => {
+          state.isPlaying = true;
+          playBtn.textContent = '⏸ Pause';
+        }).catch((e) => console.log('Audio play error', e));
       } else {
-        genreCountBadge.textContent = `${selectedGenres.size} selected`;
+        audio.pause();
+        state.isPlaying = false;
+        playBtn.textContent = '▶ Play';
       }
-    }
+    });
 
-    function renderGenrePills() {
-      const query = genreSearch.value.trim().toLowerCase();
-      genrePills.innerHTML = '';
+    audio.addEventListener('play', () => {
+      state.isPlaying = true;
+      playBtn.textContent = '⏸ Pause';
+    });
+    audio.addEventListener('pause', () => {
+      state.isPlaying = false;
+      playBtn.textContent = '▶ Play';
+    });
+    audio.addEventListener('timeupdate', updateWaveform);
+    audio.addEventListener('progress', updateWaveform);
+    audio.addEventListener('ended', () => skipTrack(false));
 
-      let visibleCount = 0;
-      for (const g of allGenres) {
-        if (query && !g.toLowerCase().includes(query)) continue;
-        visibleCount++;
+    function updateWaveform() {
+      const dur = audio.duration;
+      const cur = audio.currentTime;
 
-        const pill = document.createElement('span');
-        pill.className = `genre-pill ${selectedGenres.has(g) ? 'selected' : ''}`;
-        pill.textContent = g;
-        pill.title = `Click to toggle ${g}`;
-        pill.addEventListener('click', () => {
-          if (selectedGenres.has(g)) {
-            selectedGenres.delete(g);
-            pill.classList.remove('selected');
-          } else {
-            selectedGenres.add(g);
-            pill.classList.add('selected');
+      timeCurrent.textContent = formatTime(cur);
+      timeDuration.textContent = dur && isFinite(dur) ? formatTime(dur) : '--:--';
+
+      const playedFrac = (dur && isFinite(dur)) ? cur / dur : 0;
+
+      // Buffered ranges
+      let maxBuffered = 0;
+      if (audio.buffered.length > 0) {
+        for (let i = 0; i < audio.buffered.length; i++) {
+          if (audio.buffered.start(i) <= cur) {
+            maxBuffered = Math.max(maxBuffered, audio.buffered.end(i));
           }
-          updateBadge();
-          scheduleCountUpdate();
-        });
-        genrePills.appendChild(pill);
+        }
       }
+      const buffFrac = (dur && isFinite(dur)) ? maxBuffered / dur : (state.currentSlot?.progress || 0) / 100;
+      bufferInfo.textContent = `Buffered: ${Math.round(buffFrac * 100)}%`;
 
-      if (visibleCount === 0) {
-        const empty = document.createElement('span');
-        empty.style.color = '#71717a';
-        empty.style.fontSize = '0.75rem';
-        empty.style.padding = '0.3rem';
-        empty.textContent = 'No matching genres found';
-        genrePills.appendChild(empty);
+      for (let i = 0; i < BAR_COUNT; i++) {
+        const frac = i / BAR_COUNT;
+        const el = barElements[i];
+        if (frac <= playedFrac) {
+          el.className = 'waveform-bar played';
+        } else if (frac <= buffFrac) {
+          el.className = 'waveform-bar buffered';
+        } else {
+          el.className = 'waveform-bar';
+        }
       }
     }
 
-    function scheduleCountUpdate() {
-      clearTimeout(countDebounceTimer);
-      countDebounceTimer = setTimeout(updateMatchCount, 200);
-    }
+    waveformContainer.addEventListener('click', (e) => {
+      const rect = waveformContainer.getBoundingClientRect();
+      const clickX = e.clientX - rect.left;
+      const frac = Math.max(0, Math.min(1, clickX / rect.width));
+      if (audio.duration && isFinite(audio.duration)) {
+        audio.currentTime = frac * audio.duration;
+      }
+    });
 
-    async function updateMatchCount() {
+    volumeSlider.addEventListener('input', () => {
+      audio.volume = parseFloat(volumeSlider.value);
+    });
+
+    // Navigation Tabs
+    document.querySelectorAll('.nav-tab').forEach((tab) => {
+      tab.addEventListener('click', () => {
+        document.querySelectorAll('.nav-tab').forEach((t) => t.classList.remove('active'));
+        document.querySelectorAll('.tab-content').forEach((c) => c.classList.remove('active'));
+        tab.classList.add('active');
+        const targetId = tab.getAttribute('data-tab');
+        document.getElementById(targetId).classList.add('active');
+
+        if (targetId === 'tabHistory') loadHistory();
+        if (targetId === 'tabReleases') loadReleases(true);
+      });
+    });
+
+    // Controls
+    async function skipTrack(ban = false) {
+      skipBtn.disabled = true;
+      banBtn.disabled = true;
+      trackTitle.textContent = ban ? 'Banning & skipping release...' : 'Skipping to next release...';
       try {
-        const res = await fetch('/api/filter/count', {
+        const res = await fetch(ban ? '/api/ban' : '/api/skip', { method: 'POST' });
+        const data = await res.json();
+        applyStatus(data);
+        reloadStream();
+      } catch (e) {
+        console.error('Skip failed', e);
+      } finally {
+        skipBtn.disabled = false;
+        banBtn.disabled = false;
+      }
+    }
+
+    skipBtn.addEventListener('click', () => skipTrack(false));
+    banBtn.addEventListener('click', () => {
+      if (confirm('Ban this release permanently from radio playback?')) {
+        skipTrack(true);
+      }
+    });
+
+    prevBtn.addEventListener('click', async () => {
+      prevBtn.disabled = true;
+      trackTitle.textContent = 'Loading previous track...';
+      try {
+        const res = await fetch('/api/prev', { method: 'POST' });
+        if (!res.ok) {
+          const err = await res.json();
+          alert(err.error || 'No previous track available');
+        } else {
+          const data = await res.json();
+          applyStatus(data);
+          reloadStream();
+        }
+      } catch (e) {
+        console.error('Prev error', e);
+      } finally {
+        prevBtn.disabled = false;
+      }
+    });
+
+    pinBtn.addEventListener('click', async () => {
+      try {
+        const res = await fetch('/api/pin', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ torrentId: state.currentSlot?.dbId })
+        });
+        const data = await res.json();
+        applyStatus(data);
+      } catch (e) {
+        console.error('Pin error', e);
+      }
+    });
+
+    favSongBtn.addEventListener('click', async () => {
+      if (!state.currentSlot?.filename) return;
+      try {
+        const res = await fetch('/api/tracks/favorite', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            genres: Array.from(selectedGenres),
-            genreMode: currentMode,
-            yearFrom: yearFrom.value ? parseInt(yearFrom.value, 10) : null,
-            yearTo: yearTo.value ? parseInt(yearTo.value, 10) : null
+            title: state.currentSlot.title,
+            filename: state.currentSlot.filename,
+            genre: state.currentSlot.genre,
+            year_start: state.currentSlot.year_start,
+            year_end: state.currentSlot.year_end,
+            torrent_id: state.currentSlot.dbId
           })
         });
         const data = await res.json();
-        const count = data.count ?? 0;
-        filterStats.textContent = `${count.toLocaleString()} ${count === 1 ? 'release' : 'releases'} match`;
-        filterStats.style.color = count > 0 ? '#38bdf8' : '#f87171';
-        applyBtn.disabled = count === 0;
-      } catch (err) {
-        console.error('Count update error', err);
-      }
-    }
-
-    async function loadFilters() {
-      try {
-        const res = await fetch('/api/filters');
-        const data = await res.json();
-        allGenres = data.genres || [];
-        allYears = data.years || [];
-
-        // Restore server filter state if present
-        const cf = data.currentFilter || {};
-        if (Array.isArray(cf.genres)) {
-          selectedGenres = new Set(cf.genres);
-        }
-        currentMode = (cf.genreMode || 'OR').toUpperCase();
-        setMode(currentMode);
-
-        // Populate Years dropdowns
-        yearFrom.innerHTML = '<option value="">From (Any)</option>';
-        yearTo.innerHTML = '<option value="">To (Any)</option>';
-
-        for (const y of allYears) {
-          const opt1 = document.createElement('option');
-          opt1.value = y;
-          opt1.textContent = y;
-          if (cf.yearFrom && cf.yearFrom === y) opt1.selected = true;
-          yearFrom.appendChild(opt1);
-
-          const opt2 = document.createElement('option');
-          opt2.value = y;
-          opt2.textContent = y;
-          if (cf.yearTo && cf.yearTo === y) opt2.selected = true;
-          yearTo.appendChild(opt2);
-        }
-
-        updateBadge();
-        renderGenrePills();
-        updateMatchCount();
+        favSongBtn.classList.toggle('active', data.isFavorite === 1);
+        favSongBtn.textContent = data.isFavorite === 1 ? '♥ Song' : '♡ Song';
       } catch (e) {
-        console.error('Filter options load error', e);
+        console.error('Fav song error', e);
       }
-    }
+    });
 
-    function setMode(mode) {
-      currentMode = mode === 'AND' ? 'AND' : 'OR';
-      if (currentMode === 'AND') {
-        modeAND.classList.add('active');
-        modeOR.classList.remove('active');
+    favReleaseBtn.addEventListener('click', async () => {
+      if (!state.currentSlot?.dbId) return;
+      try {
+        const res = await fetch(`/api/releases/${state.currentSlot.dbId}/favorite`, { method: 'POST' });
+        const data = await res.json();
+        favReleaseBtn.classList.toggle('active', data.isFavorite === 1);
+        favReleaseBtn.textContent = data.isFavorite === 1 ? '♥ Release' : '♡ Release';
+        loadReleaseCounts();
+      } catch (e) {
+        console.error('Fav release error', e);
+      }
+    });
+
+    function applyStatus(data) {
+      state.currentSlot = data;
+      trackTitle.textContent = data.title || 'Unknown Release';
+      trackFilename.textContent = data.filename || 'Selecting audio track...';
+      trackGenre.textContent = data.genre || '—';
+
+      const yrStart = data.year_start || data.year;
+      const yrEnd = data.year_end || data.year;
+      trackYear.textContent = yrStart ? (yrStart === yrEnd ? yrStart : `${yrStart}–${yrEnd}`) : '—';
+
+      peersEl.textContent = data.peers;
+      speedEl.textContent = `${(data.downloadSpeed / 1024).toFixed(1)} KB/s`;
+      progressText.textContent = `${data.progress}%`;
+      prefetchEl.textContent = data.nextTrackReady ? 'Ready' : 'Buffering...';
+
+      // Pin badge & button
+      state.isPinned = data.isPinned;
+      pinBtn.classList.toggle('pinned', data.isPinned);
+      pinBtn.textContent = data.isPinned ? '📌 Release Pinned' : '📌 Pin Release';
+      playerPinBadge.classList.toggle('visible', data.isPinned);
+
+      // Favorites
+      favReleaseBtn.classList.toggle('active', Boolean(data.isReleaseFavorite));
+      favReleaseBtn.textContent = data.isReleaseFavorite ? '♥ Release' : '♡ Release';
+      favSongBtn.classList.toggle('active', Boolean(data.isTrackFavorite));
+      favSongBtn.textContent = data.isTrackFavorite ? '♥ Song' : '♡ Song';
+
+      // Swarm status
+      if (data.peers > 0) {
+        swarmDot.className = 'status-dot';
+        swarmStatusText.textContent = `${data.peers} peer${data.peers === 1 ? '' : 's'} connected`;
       } else {
-        modeOR.classList.add('active');
-        modeAND.classList.remove('active');
+        swarmDot.className = 'status-dot buffering';
+        swarmStatusText.textContent = 'Finding peers in DHT...';
       }
-      scheduleCountUpdate();
+
+      // Filter summary badge
+      const cf = data.currentFilter || {};
+      const filterBits = [];
+      if (cf.genreConstructor && cf.genreConstructor.groups && cf.genreConstructor.groups.length > 0) {
+        filterBits.push(`${cf.genreConstructor.groups.length} genre group${cf.genreConstructor.groups.length === 1 ? '' : 's'}`);
+      } else if (cf.genres && cf.genres.length > 0) {
+        filterBits.push(`${cf.genres.length} genre${cf.genres.length === 1 ? '' : 's'}`);
+      }
+      if (cf.yearFrom || cf.yearTo) {
+        filterBits.push(`Years: ${cf.yearFrom ?? 'min'}..${cf.yearTo ?? 'max'}`);
+      }
+      activeFilterBadge.textContent = filterBits.length > 0 ? `Filter: ${filterBits.join(' | ')}` : 'Filter: All Releases';
     }
 
-    modeOR.addEventListener('click', () => setMode('OR'));
-    modeAND.addEventListener('click', () => setMode('AND'));
+    async function pollStatus() {
+      try {
+        const res = await fetch('/api/status');
+        const data = await res.json();
+        applyStatus(data);
+      } catch (e) {
+        console.error('Status poll error', e);
+      }
+    }
 
-    genreSearch.addEventListener('input', () => {
-      renderGenrePills();
+    // History Logic
+    async function loadHistory() {
+      const container = document.getElementById('historyList');
+      try {
+        const res = await fetch('/api/history?limit=60');
+        const data = await res.json();
+        const items = data.history || [];
+        document.getElementById('historyCountBadge').textContent = items.length;
+
+        if (items.length === 0) {
+          container.innerHTML = '<div class="scroll-loader">No tracks played yet</div>';
+          return;
+        }
+
+        container.innerHTML = '';
+        for (const item of items) {
+          const div = document.createElement('div');
+          div.className = 'history-item';
+
+          const yr = item.year_start ? (item.year_start === item.year_end ? item.year_start : `${item.year_start}–${item.year_end}`) : '—';
+          const timeAgo = formatTimeAgo(item.played_at);
+
+          div.innerHTML = `
+            <div class="history-info">
+              <div class="history-title" title="${item.title}">${item.title}</div>
+              <div class="history-sub">${item.filename} • ${item.genre || 'Various'} • ${yr} • ${timeAgo}</div>
+            </div>
+            <div class="history-actions">
+              <button type="button" class="small primary btn-history-play" title="Play this track">▶ Play</button>
+              <button type="button" class="small btn-history-pin" title="Pin this release">📌 Pin</button>
+            </div>
+          `;
+
+          div.querySelector('.btn-history-play').addEventListener('click', () => {
+            playFromHistory(item.torrent_id, item.filename, false);
+          });
+          div.querySelector('.btn-history-pin').addEventListener('click', () => {
+            playFromHistory(item.torrent_id, item.filename, true);
+          });
+
+          container.appendChild(div);
+        }
+      } catch (e) {
+        console.error('Failed to load history', e);
+        container.innerHTML = '<div class="scroll-loader">Failed to load history</div>';
+      }
+    }
+
+    async function playFromHistory(torrentId, filename, pin = false) {
+      document.querySelectorAll('.nav-tab').forEach((t) => t.classList.remove('active'));
+      document.querySelectorAll('.tab-content').forEach((c) => c.classList.remove('active'));
+      document.querySelector('[data-tab="tabPlayer"]').classList.add('active');
+      document.getElementById('tabPlayer').classList.add('active');
+
+      trackTitle.textContent = 'Switching to track from history...';
+      try {
+        const res = await fetch('/api/history/play', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ torrentId, filename, pin })
+        });
+        const data = await res.json();
+        applyStatus(data);
+        reloadStream();
+      } catch (e) {
+        console.error('Play history error', e);
+      }
+    }
+
+    function formatTimeAgo(ts) {
+      const diffSec = Math.floor((Date.now() - ts) / 1000);
+      if (diffSec < 60) return 'Just now';
+      const m = Math.floor(diffSec / 60);
+      if (m < 60) return `${m}m ago`;
+      const h = Math.floor(m / 60);
+      if (h < 24) return `${h}h ago`;
+      return `${Math.floor(h / 24)}d ago`;
+    }
+
+    document.getElementById('refreshHistoryBtn').addEventListener('click', loadHistory);
+
+    // Releases Manager Logic (Infinite Scroll)
+    const releasesList = document.getElementById('releasesList');
+    const releasesLoader = document.getElementById('releasesLoader');
+    const releaseSearch = document.getElementById('releaseSearch');
+    const releaseSort = document.getElementById('releaseSort');
+
+    async function loadReleaseCounts() {
+      try {
+        const res = await fetch('/api/releases/counts');
+        const counts = await res.json();
+        document.getElementById('countAll').textContent = counts.total.toLocaleString();
+        document.getElementById('countActive').textContent = counts.active.toLocaleString();
+        document.getElementById('countFavs').textContent = counts.favorites.toLocaleString();
+        document.getElementById('countBanned').textContent = counts.banned.toLocaleString();
+        document.getElementById('countDead').textContent = counts.dead.toLocaleString();
+        document.getElementById('releasesCountBadge').textContent = `${(counts.total / 1000).toFixed(1)}k`;
+      } catch (e) {
+        console.error('Count load error', e);
+      }
+    }
+
+    async function loadReleases(reset = false) {
+      if (state.releases.isLoading) return;
+      if (reset) {
+        state.releases.page = 1;
+        releasesList.innerHTML = '';
+      }
+
+      state.releases.isLoading = true;
+      releasesLoader.style.display = 'block';
+
+      const [sortBy, order] = releaseSort.value.split(':');
+      const params = new URLSearchParams({
+        page: state.releases.page,
+        limit: state.releases.limit,
+        status: state.releases.status,
+        search: releaseSearch.value.trim(),
+        sortBy,
+        order
+      });
+
+      try {
+        const res = await fetch(`/api/releases?${params}`);
+        const data = await res.json();
+        state.releases.totalPages = data.totalPages;
+
+        if (data.releases.length === 0 && state.releases.page === 1) {
+          releasesList.innerHTML = '<div class="scroll-loader">No releases found matching query</div>';
+        } else {
+          for (const r of data.releases) {
+            releasesList.appendChild(renderReleaseCard(r));
+          }
+        }
+      } catch (e) {
+        console.error('Releases load error', e);
+      } finally {
+        state.releases.isLoading = false;
+        releasesLoader.style.display = 'none';
+      }
+    }
+
+    function renderReleaseCard(r) {
+      const card = document.createElement('div');
+      card.className = 'release-card';
+
+      const yr = r.year_start ? (r.year_start === r.year_end ? r.year_start : `${r.year_start}–${r.year_end}`) : '—';
+      const statusClass = r.status === 'active' ? 'active' : r.status === 'banned' ? 'banned' : 'dead';
+
+      card.innerHTML = `
+        <div class="release-info">
+          <div class="release-card-title">${r.title}</div>
+          <div class="release-card-meta">
+            <span class="badge-status ${statusClass}">${r.status}</span>
+            <span>Years: <strong>${yr}</strong></span>
+            <span>Genre: ${r.genre || '—'}</span>
+          </div>
+        </div>
+        <div class="history-actions">
+          <button type="button" class="small primary btn-rel-play" title="Play track from this release">▶ Play</button>
+          <button type="button" class="small btn-rel-pin" title="Pin release">📌 Pin</button>
+          <button type="button" class="small btn-rel-fav ${r.is_favorite ? 'active' : ''}">${r.is_favorite ? '♥' : '♡'}</button>
+          ${r.status === 'banned' ? '<button type="button" class="small btn-rel-unban">Unban</button>' : ''}
+          ${r.status === 'dead' ? '<button type="button" class="small btn-rel-revive">Revive</button>' : ''}
+          ${r.status === 'active' ? '<button type="button" class="small ban btn-rel-ban">Ban</button>' : ''}
+        </div>
+      `;
+
+      card.querySelector('.btn-rel-play').addEventListener('click', () => {
+        playFromHistory(r.id, null, false);
+      });
+      card.querySelector('.btn-rel-pin').addEventListener('click', () => {
+        playFromHistory(r.id, null, true);
+      });
+      card.querySelector('.btn-rel-fav').addEventListener('click', async (e) => {
+        const res = await fetch(`/api/releases/${r.id}/favorite`, { method: 'POST' });
+        const d = await res.json();
+        e.target.classList.toggle('active', d.isFavorite === 1);
+        e.target.textContent = d.isFavorite === 1 ? '♥' : '♡';
+        loadReleaseCounts();
+      });
+
+      const banBtnEl = card.querySelector('.btn-rel-ban');
+      if (banBtnEl) {
+        banBtnEl.addEventListener('click', async () => {
+          await fetch(`/api/releases/${r.id}/status`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ status: 'banned' })
+          });
+          loadReleaseCounts();
+          loadReleases(true);
+        });
+      }
+
+      const unbanBtnEl = card.querySelector('.btn-rel-unban');
+      if (unbanBtnEl) {
+        unbanBtnEl.addEventListener('click', async () => {
+          await fetch(`/api/releases/${r.id}/status`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ status: 'active' })
+          });
+          loadReleaseCounts();
+          loadReleases(true);
+        });
+      }
+
+      const reviveBtnEl = card.querySelector('.btn-rel-revive');
+      if (reviveBtnEl) {
+        reviveBtnEl.addEventListener('click', async () => {
+          await fetch(`/api/releases/${r.id}/status`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ status: 'active' })
+          });
+          loadReleaseCounts();
+          loadReleases(true);
+        });
+      }
+
+      return card;
+    }
+
+    // Status pills click
+    document.querySelectorAll('.status-pill').forEach((pill) => {
+      pill.addEventListener('click', () => {
+        document.querySelectorAll('.status-pill').forEach((p) => p.classList.remove('active'));
+        pill.classList.add('active');
+        state.releases.status = pill.getAttribute('data-status');
+        loadReleases(true);
+      });
     });
 
-    clearGenresBtn.addEventListener('click', () => {
-      selectedGenres.clear();
-      updateBadge();
-      renderGenrePills();
-      scheduleCountUpdate();
+    let searchTimer = null;
+    releaseSearch.addEventListener('input', () => {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => loadReleases(true), 250);
     });
 
-    clearYearsBtn.addEventListener('click', () => {
-      yearFrom.value = '';
-      yearTo.value = '';
-      scheduleCountUpdate();
+    releaseSort.addEventListener('change', () => loadReleases(true));
+
+    // Infinite scroll detection
+    releasesList.addEventListener('scroll', () => {
+      if (state.releases.isLoading) return;
+      if (state.releases.page >= state.releases.totalPages) return;
+      const scrollPos = releasesList.scrollTop + releasesList.clientHeight;
+      if (scrollPos >= releasesList.scrollHeight - 60) {
+        state.releases.page++;
+        loadReleases(false);
+      }
     });
 
-    yearFrom.addEventListener('change', scheduleCountUpdate);
-    yearTo.addEventListener('change', scheduleCountUpdate);
+    // GENRE CONSTRUCTOR LOGIC
+    const constructorContainer = document.getElementById('constructorGroupsContainer');
+    const constructorConjunction = document.getElementById('constructorConjunction');
+    const constructorPreviewStr = document.getElementById('constructorPreviewStr');
+    const constructorMatchStats = document.getElementById('constructorMatchStats');
+    const addGroupBtn = document.getElementById('addGroupBtn');
+    const applyConstructorBtn = document.getElementById('applyConstructorBtn');
+    const resetConstructorBtn = document.getElementById('resetConstructorBtn');
 
-    async function applyFilters() {
-      const genres = Array.from(selectedGenres);
-      const genreMode = currentMode;
-      const yFrom = yearFrom.value ? parseInt(yearFrom.value, 10) : null;
-      const yTo = yearTo.value ? parseInt(yearTo.value, 10) : null;
+    function renderConstructor() {
+      constructorContainer.innerHTML = '';
 
-      document.getElementById('title').textContent = 'Applying filter...';
-      skipBtn.disabled = true;
-      banBtn.disabled = true;
-      applyBtn.disabled = true;
+      if (state.constructor.groups.length === 0) {
+        constructorContainer.innerHTML = `
+          <div style="text-align: center; color: var(--text-dim); padding: 1.5rem;">
+            No genre groups configured. Click <strong>+ Add Group</strong> to start building complex queries.
+          </div>
+        `;
+        updateConstructorPreview();
+        return;
+      }
+
+      state.constructor.groups.forEach((group, gIdx) => {
+        if (gIdx > 0) {
+          const div = document.createElement('div');
+          div.className = 'between-groups-divider';
+          div.textContent = `── ${state.constructor.conjunction} ──`;
+          constructorContainer.appendChild(div);
+        }
+
+        const grpCard = document.createElement('div');
+        grpCard.className = 'constructor-group';
+
+        grpCard.innerHTML = `
+          <div class="group-header">
+            <span style="font-size: 0.82rem; font-weight: 600;">Group ${gIdx + 1}</span>
+            <div style="display: flex; gap: 0.4rem; align-items: center;">
+              <span style="font-size: 0.75rem; color: var(--text-muted);">Match:</span>
+              <select class="grp-operator-select">
+                <option value="OR" ${group.operator === 'OR' ? 'selected' : ''}>ANY (OR)</option>
+                <option value="AND" ${group.operator === 'AND' ? 'selected' : ''}>ALL (AND)</option>
+              </select>
+              <button type="button" class="small ban btn-remove-grp">✕</button>
+            </div>
+          </div>
+
+          <div class="group-pills"></div>
+
+          <div style="display: flex; gap: 0.5rem; align-items: center; margin-top: 0.2rem;">
+            <select class="grp-add-genre-select" style="flex: 1;">
+              <option value="">+ Add genre to this group...</option>
+              ${state.availableGenres.map(g => `<option value="${g}">${g}</option>`).join('')}
+            </select>
+          </div>
+        `;
+
+        const pillsContainer = grpCard.querySelector('.group-pills');
+        if (group.genres.length === 0) {
+          pillsContainer.innerHTML = '<span style="color: var(--text-dim); font-size: 0.72rem; padding: 0.2rem;">No genres added yet</span>';
+        } else {
+          group.genres.forEach((genre, genreIdx) => {
+            const pill = document.createElement('span');
+            pill.className = 'constructor-pill';
+            pill.innerHTML = `${genre} <span data-idx="${genreIdx}">✕</span>`;
+            pill.querySelector('span').addEventListener('click', () => {
+              group.genres.splice(genreIdx, 1);
+              renderConstructor();
+            });
+            pillsContainer.appendChild(pill);
+          });
+        }
+
+        grpCard.querySelector('.grp-operator-select').addEventListener('change', (e) => {
+          group.operator = e.target.value;
+          updateConstructorPreview();
+        });
+
+        grpCard.querySelector('.btn-remove-grp').addEventListener('click', () => {
+          state.constructor.groups.splice(gIdx, 1);
+          renderConstructor();
+        });
+
+        grpCard.querySelector('.grp-add-genre-select').addEventListener('change', (e) => {
+          const val = e.target.value;
+          if (val && !group.genres.includes(val)) {
+            group.genres.push(val);
+            renderConstructor();
+          }
+        });
+
+        constructorContainer.appendChild(grpCard);
+      });
+
+      updateConstructorPreview();
+    }
+
+    constructorConjunction.addEventListener('change', () => {
+      state.constructor.conjunction = constructorConjunction.value;
+      renderConstructor();
+    });
+
+    addGroupBtn.addEventListener('click', () => {
+      state.constructor.groups.push({ operator: 'OR', genres: [] });
+      renderConstructor();
+    });
+
+    resetConstructorBtn.addEventListener('click', () => {
+      state.constructor.groups = [];
+      state.constructor.conjunction = 'AND';
+      constructorConjunction.value = 'AND';
+      renderConstructor();
+    });
+
+    let previewTimer = null;
+    function updateConstructorPreview() {
+      clearTimeout(previewTimer);
+      previewTimer = setTimeout(async () => {
+        const nonEmpty = state.constructor.groups.filter(g => g.genres.length > 0);
+        if (nonEmpty.length === 0) {
+          constructorPreviewStr.textContent = 'All genres (no restrictions)';
+        } else {
+          const str = nonEmpty.map(g => `(${g.genres.join(` ${g.operator} `)})`).join(` ${state.constructor.conjunction} `);
+          constructorPreviewStr.textContent = str;
+        }
+
+        // Fetch match count
+        try {
+          const res = await fetch('/api/filter/count', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ genreConstructor: state.constructor })
+          });
+          const data = await res.json();
+          const cnt = data.count ?? 0;
+          constructorMatchStats.textContent = `${cnt.toLocaleString()} releases match`;
+          constructorMatchStats.style.color = cnt > 0 ? 'var(--accent)' : 'var(--danger)';
+          applyConstructorBtn.disabled = cnt === 0;
+        } catch (e) {
+          console.error('Constructor preview error', e);
+        }
+      }, 150);
+    }
+
+    applyConstructorBtn.addEventListener('click', async () => {
+      applyConstructorBtn.disabled = true;
+      try {
+        const res = await fetch('/api/filter', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ genreConstructor: state.constructor })
+        });
+        if (!res.ok) {
+          const err = await res.json();
+          alert(err.error || 'Failed to apply filter');
+        } else {
+          const data = await res.json();
+          applyStatus(data);
+          reloadStream();
+          // Switch back to player
+          document.querySelector('[data-tab="tabPlayer"]').click();
+        }
+      } catch (e) {
+        console.error('Failed to apply constructor', e);
+      } finally {
+        applyConstructorBtn.disabled = false;
+      }
+    });
+
+    // Quick Year Range in Player
+    quickApplyYearBtn.addEventListener('click', async () => {
+      const yearFrom = quickYearFrom.value ? parseInt(quickYearFrom.value, 10) : null;
+      const yearTo = quickYearTo.value ? parseInt(quickYearTo.value, 10) : null;
+      quickApplyYearBtn.disabled = true;
 
       try {
         const res = await fetch('/api/filter', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            genres,
-            genreMode,
-            yearFrom: yFrom,
-            yearTo: yTo
+            genreConstructor: state.constructor,
+            yearFrom,
+            yearTo
           })
         });
-
         if (!res.ok) {
           const err = await res.json();
-          alert(err.error || 'Failed to apply filter');
+          alert(err.error || 'No matching releases for this year range');
         } else {
-          await refreshStatus();
+          const data = await res.json();
+          applyStatus(data);
           reloadStream();
         }
       } catch (e) {
-        console.error('Failed to set filter', e);
+        console.error('Quick year filter error', e);
       } finally {
-        skipBtn.disabled = false;
-        banBtn.disabled = false;
-        applyBtn.disabled = false;
+        quickApplyYearBtn.disabled = false;
       }
-    }
-
-    applyBtn.addEventListener('click', applyFilters);
-
-    resetAllBtn.addEventListener('click', async () => {
-      selectedGenres.clear();
-      setMode('OR');
-      yearFrom.value = '';
-      yearTo.value = '';
-      genreSearch.value = '';
-      updateBadge();
-      renderGenrePills();
-      await applyFilters();
     });
 
-    async function refreshStatus() {
+    quickClearYearBtn.addEventListener('click', async () => {
+      quickYearFrom.value = '';
+      quickYearTo.value = '';
+      quickApplyYearBtn.click();
+    });
+
+    // Initialize App
+    async function initApp() {
       try {
-        const res = await fetch('/api/status');
+        const res = await fetch('/api/filters');
         const data = await res.json();
-        document.getElementById('title').textContent = data.title;
-        document.getElementById('filename').textContent = data.filename || 'Selecting track...';
-        document.getElementById('trackGenre').textContent = data.genre || '—';
-        document.getElementById('trackYear').textContent = data.year || '—';
-        document.getElementById('peers').textContent = data.peers;
-        document.getElementById('speed').textContent = `${(data.downloadSpeed / 1024).toFixed(1)} KB/s`;
-        document.getElementById('progress').textContent = `${data.progress}%`;
-        document.getElementById('next').textContent = data.nextTrackReady ? 'Ready' : 'Prefetching...';
+        state.availableGenres = data.genres || [];
+        state.availableYears = data.years || [];
 
-        // Render active filter summary
-        const cf = data.currentFilter || {};
-        const parts = [];
-        if (cf.genres && cf.genres.length > 0) {
-          parts.push(`genres: [${cf.genres.join(', ')}] (${cf.genreMode || 'OR'})`);
-        }
-        if (cf.yearFrom || cf.yearTo) {
-          parts.push(`years: ${cf.yearFrom ?? 'any'}..${cf.yearTo ?? 'any'}`);
-        }
-        activeFilterSummary.innerHTML = `Active filter: <span>${parts.length > 0 ? parts.join(' | ') : 'None (All Torrents)'}</span>`;
-      } catch (e) {
-        console.error('Status poll error', e);
-      }
-    }
+        // Populate Years dropdowns
+        quickYearFrom.innerHTML = '<option value="">From (Any)</option>';
+        quickYearTo.innerHTML = '<option value="">To (Any)</option>';
+        for (const y of state.availableYears) {
+          const o1 = document.createElement('option');
+          o1.value = y;
+          o1.textContent = y;
+          quickYearFrom.appendChild(o1);
 
-    async function triggerAction(endpoint) {
-      skipBtn.disabled = true;
-      banBtn.disabled = true;
-      document.getElementById('title').textContent = 'Switching release...';
-      try {
-        await fetch(endpoint, { method: 'POST' });
-        await refreshStatus();
+          const o2 = document.createElement('option');
+          o2.value = y;
+          o2.textContent = y;
+          quickYearTo.appendChild(o2);
+        }
+
+        // Restore filter if present
+        if (data.currentFilter?.genreConstructor?.groups?.length > 0) {
+          state.constructor = data.currentFilter.genreConstructor;
+          constructorConjunction.value = state.constructor.conjunction || 'AND';
+        }
+
+        renderConstructor();
+        loadReleaseCounts();
+        await pollStatus();
         reloadStream();
-      } finally {
-        skipBtn.disabled = false;
-        banBtn.disabled = false;
+        setInterval(pollStatus, 2500);
+      } catch (e) {
+        console.error('Init error', e);
       }
     }
 
-    player.addEventListener('ended', () => triggerAction('/api/skip'));
-    skipBtn.addEventListener('click', () => triggerAction('/api/skip'));
-    banBtn.addEventListener('click', () => triggerAction('/api/ban'));
-
-    setInterval(refreshStatus, 2000);
-    loadFilters().then(() => refreshStatus().then(reloadStream));
+    initApp();
   </script>
 </body>
 </html>

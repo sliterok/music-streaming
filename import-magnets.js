@@ -5,13 +5,41 @@ import { statements } from './db.js';
 import db from './db.js';
 import { normalizeGenreString } from './genres.js';
 
+export function parseYears(rawTitle) {
+  if (!rawTitle) return { year: null, year_start: null, year_end: null };
+  const str = String(rawTitle);
+
+  // 1. Check for year range e.g. 1993-2014, 1995-2002, 1994-1996, 1994-96
+  const range = str.match(/[-–—\s\(\[]\b(19[7-9]\d|20[0-3]\d)\s*[-–—/]\s*(19[7-9]\d|20[0-3]\d|\d{2})\b/);
+  if (range) {
+    const start = parseInt(range[1], 10);
+    let end = parseInt(range[2], 10);
+    if (range[2].length === 2) {
+      end = (start >= 2000 ? 2000 : 1900) + end;
+    }
+    const yMin = Math.min(start, end);
+    const yMax = Math.max(start, end);
+    return { year: yMin, year_start: yMin, year_end: yMax };
+  }
+
+  // 2. Single 4-digit year (1970-2035)
+  const single = str.match(/[-–—\s\(\[]\b(19[7-9]\d|20[0-3]\d)\b(?:\s*[\)\]]|\s*,\s*(?:mp3|flac|lossless|wav|cbr|vbr|\d+\s*kbps)|$)/i)
+    || str.match(/\b(19[7-9]\d|20[0-3]\d)\b/);
+
+  if (single) {
+    const y = parseInt(single[1], 10);
+    return { year: y, year_start: y, year_end: y };
+  }
+
+  return { year: null, year_start: null, year_end: null };
+}
+
 export function parseTopicTitle(topicTitle) {
   if (!topicTitle) {
-    return { title: 'Unknown Release', genre: null, year: null };
+    return { title: 'Unknown Release', genre: null, year: null, year_start: null, year_end: null };
   }
 
   let rawGenre = null;
-  let year = null;
   let title = String(topicTitle).trim();
 
   // 1. Extract Genre from leading parenthesis e.g. "(Hardcore, Gabber)" or brackets "[Industrial]"
@@ -30,19 +58,14 @@ export function parseTopicTitle(topicTitle) {
   // 2. Strip leading format tags like "[CD]", "[WEB]", "[Vinyl]"
   title = title.replace(/^(\s*\[(?:cd|web|vinyl|lp|ep|\d+cd)\]\s*)+/i, '').trim();
 
-  // 3. Extract Year (4 digits, 1970-2035)
-  const yearPattern = title.match(/[-–—\s\(\[]\b(19[7-9]\d|20[0-3]\d)\b(?:\s*[\)\]]|\s*,\s*(?:mp3|flac|lossless|wav|cbr|vbr|\d+\s*kbps)|$)/i)
-    || title.match(/\b(19[7-9]\d|20[0-3]\d)\b/);
-
-  if (yearPattern) {
-    year = parseInt(yearPattern[1], 10);
-  }
+  // 3. Extract Year and Year Range (mixes/discographies)
+  const years = parseYears(topicTitle);
 
   // 4. Clean trailing format descriptors e.g. ", MP3, 320 kbps", ", FLAC (tracks)..."
   title = title.replace(/,\s*(?:mp3|flac|lossless|wav|ogg|ape|alac|tracks|\.cue|cbr|vbr|320\s*kbps|\d+\s*kbps).*$/i, '').trim();
 
-  // 5. Clean trailing standalone "- YYYY" if preceded by release name
-  title = title.replace(/\s*-\s*\b(19[7-9]\d|20[0-3]\d)\b\s*$/, '').trim();
+  // 5. Clean trailing standalone "- YYYY" or "- YYYY-YYYY" if preceded by release name
+  title = title.replace(/\s*-\s*\b(19[7-9]\d|20[0-3]\d)(?:\s*[-–—/]\s*(?:19[7-9]\d|20[0-3]\d|\d{2}))?\s*$/, '').trim();
 
   // 6. Clean bracketed format/year trailers like "[2004, MP3...]" or "[320 kbps]"
   title = title.replace(/\s*\[\s*(?:mp3|flac|lossless|vbr|cbr|\d{4}|\d+\s*kbps)[^\]]*\]\s*$/i, '').trim();
@@ -52,7 +75,9 @@ export function parseTopicTitle(topicTitle) {
   return {
     title: title || String(topicTitle).trim(),
     genre,
-    year
+    year: years.year,
+    year_start: years.year_start,
+    year_end: years.year_end
   };
 }
 
@@ -71,14 +96,18 @@ export function parseMagnet(magnetUri) {
       title: parsed.title,
       magnet: magnetUri,
       genre: rawGenre ? normalizeGenreString(rawGenre) : null,
-      year: parseInt(url.searchParams.get('year'), 10) || parsed.year
+      year: parseInt(url.searchParams.get('year'), 10) || parsed.year,
+      year_start: parseInt(url.searchParams.get('year_start'), 10) || parsed.year_start,
+      year_end: parseInt(url.searchParams.get('year_end'), 10) || parsed.year_end
     };
   } catch {
     return {
       title: 'Unknown Release',
       magnet: magnetUri,
       genre: null,
-      year: null
+      year: null,
+      year_start: null,
+      year_end: null
     };
   }
 }
@@ -112,7 +141,9 @@ export function importMagnetsFromFile(filePath) {
             title: parsed.title || rawTitle || 'Unknown Release',
             magnet: entry.magnet,
             genre: rawGenre ? normalizeGenreString(rawGenre) : null,
-            year: entry.year ? parseInt(entry.year, 10) : parsed.year
+            year: entry.year ? parseInt(entry.year, 10) : parsed.year,
+            year_start: entry.year_start ? parseInt(entry.year_start, 10) : parsed.year_start,
+            year_end: entry.year_end ? parseInt(entry.year_end, 10) : parsed.year_end
           };
         })
         .filter((i) => i && i.magnet && i.magnet.startsWith('magnet:?'));
@@ -140,7 +171,9 @@ export function importMagnetsFromFile(filePath) {
         title: item.title,
         magnet: item.magnet,
         genre: item.genre ?? null,
-        year: item.year ?? null
+        year: item.year ?? null,
+        year_start: item.year_start ?? item.year ?? null,
+        year_end: item.year_end ?? item.year ?? null
       });
       if (info.changes > 0) saved++;
     }
