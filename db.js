@@ -617,7 +617,7 @@ export const statements = {
   },
   toggleFavoriteTrack({ title, filename, genre = null, year_start = null, year_end = null, torrent_id = null }, userId = 1) {
     const existing = db
-      .prepare('SELECT id FROM favorites WHERE user_id = ? AND type = "track" AND title = ? AND filename = ?')
+      .prepare("SELECT id FROM favorites WHERE user_id = ? AND type = 'track' AND title = ? AND filename = ?")
       .get(userId, title, filename);
 
     if (existing) {
@@ -633,7 +633,7 @@ export const statements = {
   },
   isTrackFavorite(title, filename, userId = 1) {
     const row = db
-      .prepare('SELECT 1 FROM favorites WHERE user_id = ? AND type = "track" AND title = ? AND filename = ?')
+      .prepare("SELECT 1 FROM favorites WHERE user_id = ? AND type = 'track' AND title = ? AND filename = ?")
       .get(userId, title, filename);
     return Boolean(row);
   },

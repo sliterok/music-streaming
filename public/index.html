@@ -3,19 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Torrent Radio // In-Browser P2P Audio</title>
-
-  <!-- Configure active public WebRTC WebSocket trackers before WebTorrent loads -->
-  <script>
-    window.WEBTORRENT_ANNOUNCE = [
-      'wss://tracker.openwebtorrent.com',
-      'wss://tracker.webtorrent.dev',
-      'wss://tracker.files.fm:7073/announce',
-      'wss://open.ftorrent.com'
-    ];
-  </script>
-  <!-- WebTorrent browser bundle for In-Browser WebRTC mode -->
-  <script src="https://cdn.jsdelivr.net/npm/webtorrent@latest/webtorrent.min.js"></script>
+  <title>Torrent Radio // Backend P2P Audio</title>
 
   <style>
     :root {
@@ -224,27 +212,6 @@
       text-overflow: ellipsis;
       white-space: nowrap;
       flex: 1;
-    }
-
-    /* Swarm Notice Banner */
-    .swarm-notice-banner {
-      background: #251616;
-      border: 1px solid #7f1d1d;
-      border-radius: 6px;
-      padding: 0.65rem 0.85rem;
-      margin-bottom: 0.85rem;
-      font-size: 0.78rem;
-      display: flex;
-      flex-direction: column;
-      gap: 0.45rem;
-      animation: fadeIn 0.15s ease;
-    }
-    .notice-text { color: #fca5a5; line-height: 1.4; }
-    .notice-actions {
-      display: flex;
-      gap: 0.5rem;
-      align-items: center;
-      flex-wrap: wrap;
     }
 
     /* SoundCloud Dual-Layer Waveform Bar Chart (0-pixel offset guaranteed) */
@@ -712,9 +679,9 @@
         <span>👤 Radio Listener</span>
       </div>
       <div class="user-pill" style="border-color: #0369a1; color: #38bdf8;">
-        <span>🌐 In-Browser P2P</span>
+        <span>📻 Backend P2P Engine</span>
       </div>
-      <button type="button" class="small" id="privacyInfoBtn" title="How the architecture protects server IP">ℹ️ Architecture</button>
+      <button type="button" class="small" id="privacyInfoBtn" title="How the engine streams audio">ℹ️ Architecture</button>
     </div>
   </div>
 
@@ -733,7 +700,7 @@
     <div class="card">
       <div class="release-tagline">
         <span class="pin-badge" id="playerPinBadge">📌 PINNED RELEASE</span>
-        <span id="activeEngineBadge" style="font-size: 0.72rem; color: #38bdf8; background: #082f49; padding: 0.1rem 0.4rem; border-radius: 4px;">In-Browser WebRTC</span>
+        <span id="activeEngineBadge" style="font-size: 0.72rem; color: #38bdf8; background: #082f49; padding: 0.1rem 0.4rem; border-radius: 4px;">P2P Engine (TCP/uTP/DHT)</span>
         <span id="activeFilterBadge" style="font-size: 0.72rem; color: var(--text-dim);">Filter: All</span>
       </div>
 
@@ -744,7 +711,7 @@
         <div class="track-meta-row">
           <span>Genre: <strong id="trackGenre">—</strong></span>
           <span>Years: <strong id="trackYear">—</strong></span>
-          <span>WebRTC Peers: <strong id="peers">0</strong></span>
+          <span>BitTorrent Peers: <strong id="peers">0</strong></span>
           <span>Speed: <strong id="speed">0 KB/s</strong></span>
         </div>
         <button type="button" class="small" id="toggleCurrentTracksBtn">📂 Browse Current Release</button>
@@ -758,21 +725,6 @@
         </div>
         <div class="tracklist-items" id="currentTracksList">
           <div class="scroll-loader">Loading release tracklist...</div>
-        </div>
-      </div>
-
-      <!-- Swarm Notice Banner (When 0 WebRTC peers found after watchdog) -->
-      <div id="swarmNotice" class="swarm-notice-banner" style="display: none;">
-        <div class="notice-text">
-          ⚠️ <strong>Searching WebRTC swarm...</strong> Standard RuTracker desktop clients use TCP/uTP. Browsers stream peer-to-peer via WebRTC. If this release has no WebRTC seeders active, skip to another available release.
-        </div>
-        <div class="notice-actions">
-          <button type="button" class="small primary" id="noticeSkipBtn">⏭ Skip to Next Release</button>
-          <button type="button" class="small" id="noticeCopyMagnetBtn">🧲 Copy Magnet</button>
-          <button type="button" class="small ban" id="noticeMarkDeadBtn">Mark Dead</button>
-          <label style="font-size: 0.72rem; display: inline-flex; align-items: center; gap: 0.35rem; color: var(--text-muted); margin-left: auto;">
-            <input type="checkbox" id="autoSkipCheckbox" checked /> Auto-skip after 15s
-          </label>
         </div>
       </div>
 
@@ -819,9 +771,9 @@
 
       <!-- Diagnostics Bar -->
       <div class="diagnostics-bar">
-        <span><i class="status-dot buffering" id="swarmDot"></i> <span id="swarmStatusText">Ready for P2P streaming</span></span>
+        <span><i class="status-dot buffering" id="swarmDot"></i> <span id="swarmStatusText">Connecting to swarm...</span></span>
         <span>Track Buffer: <strong id="progressText">0%</strong></span>
-        <span>Server IP: <strong style="color: #22c55e;">100% Shielded (Zero Torrenting)</strong></span>
+        <span>Engine: <strong style="color: #38bdf8;" id="prefetchBadge">Prefetching Ready</strong></span>
       </div>
     </div>
   </div>
@@ -914,18 +866,18 @@
   <!-- Privacy Info Modal -->
   <div class="modal-backdrop" id="privacyModal">
     <div class="modal-card">
-      <h3 style="margin-top: 0; font-size: 1rem; color: #38bdf8;">P2P Architecture & Privacy</h3>
+      <h3 style="margin-top: 0; font-size: 1rem; color: #38bdf8;">Backend P2P Architecture</h3>
       <div style="font-size: 0.82rem; color: var(--text-muted); line-height: 1.55;">
-        <p><strong>1. Central Server (Port 3000):</strong><br />
-        The server is <strong>100% decommissioned from BitTorrent swarms</strong>. It only handles SQLite database persistence, search, OAuth user accounts, liked tracks/releases, and delivers catalog metadata on demand. <em>The server IP never appears in any BitTorrent swarm.</em>
+        <p><strong>1. Backend Native P2P Engine:</strong><br />
+        The server runs WebTorrent on Node.js with native TCP, uTP, and DHT support. It connects directly to public trackers and desktop BitTorrent seeders (e.g. qBittorrent, Transmission) that seed RuTracker torrents.
         </p>
 
-        <p><strong>2. In-Browser P2P Downloader:</strong><br />
-        <strong>Nothing is run on your client machine</strong> (no companion CLI or daemon). Torrent downloading runs entirely inside your browser tab via WebTorrent (WebRTC). It streams audio chunks directly from peers into the HTML5 audio player without proxying through any server.
+        <p><strong>2. In-Memory Streaming & Prefetching:</strong><br />
+        Audio tracks are streamed in sequential chunks directly into the browser over standard HTTP Range requests with memory caching. The engine pre-downloads the next upcoming track in the background for zero-latency transitions.
         </p>
 
-        <p><strong>3. WebRTC Swarms:</strong><br />
-        WebTorrent connects to live WebSocket trackers (<code>wss://tracker.openwebtorrent.com</code>, <code>wss://tracker.webtorrent.dev</code>, etc.) to discover WebRTC peers in the swarm. If a swarm has no active WebRTC seeders, the radio automatically skips to another available release.
+        <p><strong>3. Multi-Device Sync:</strong><br />
+        Play history, favorite songs, favorite releases, and filter constructor queries are persisted in SQLite and synchronized across your devices.
         </p>
       </div>
       <div style="text-align: right; margin-top: 1rem;">
@@ -937,15 +889,10 @@
   <script>
     // App State
     const state = {
-      browserClient: null,
-      browserTorrent: null,
-      currentRelease: null,
       currentTrack: null,
+      currentSlotId: null,
       isPlaying: false,
       isPinned: false,
-      pinnedReleaseId: null,
-      pinnedPlayedTracks: {}, // releaseId -> Set of played filenames
-      watchdogTimer: null,
       availableGenres: [],
       availableYears: [],
       constructor: {
@@ -989,12 +936,7 @@
     const swarmDot = document.getElementById('swarmDot');
     const swarmStatusText = document.getElementById('swarmStatusText');
     const progressText = document.getElementById('progressText');
-
-    const swarmNotice = document.getElementById('swarmNotice');
-    const noticeSkipBtn = document.getElementById('noticeSkipBtn');
-    const noticeCopyMagnetBtn = document.getElementById('noticeCopyMagnetBtn');
-    const noticeMarkDeadBtn = document.getElementById('noticeMarkDeadBtn');
-    const autoSkipCheckbox = document.getElementById('autoSkipCheckbox');
+    const prefetchBadge = document.getElementById('prefetchBadge');
 
     const privacyInfoBtn = document.getElementById('privacyInfoBtn');
     const privacyModal = document.getElementById('privacyModal');
@@ -1116,7 +1058,7 @@
     });
     audio.addEventListener('playing', () => {
       swarmDot.className = 'status-dot';
-      swarmStatusText.textContent = 'Playing P2P audio';
+      swarmStatusText.textContent = `${state.currentTrack?.peers || 0} BitTorrent peers (TCP/uTP)`;
       state.isPlaying = true;
       playBtn.textContent = '⏸ Pause';
     });
@@ -1124,7 +1066,9 @@
       state.isPlaying = false;
       playBtn.textContent = '▶ Play';
     });
-    audio.addEventListener('ended', () => skipTrack(false));
+    audio.addEventListener('ended', async () => {
+      await skipTrack(false);
+    });
 
     volumeSlider.addEventListener('input', () => {
       audio.volume = parseFloat(volumeSlider.value);
@@ -1136,265 +1080,90 @@
       if (e.target === privacyModal) privacyModal.classList.remove('open');
     });
 
-    // In-Browser WebTorrent Client Init
-    function getBrowserClient() {
-      if (state.browserClient) return state.browserClient;
-      if (!window.WebTorrent) {
-        console.warn('WebTorrent bundle not ready yet');
-        return null;
-      }
-      state.browserClient = new window.WebTorrent({
-        tracker: {
-          announce: window.WEBTORRENT_ANNOUNCE
-        }
-      });
-      state.browserClient.on('error', (err) => {
-        console.warn('WebTorrent client notice:', err?.message || err);
-      });
-      return state.browserClient;
-    }
+    // Synchronize UI with Engine Status
+    function syncStatus(data) {
+      if (!data) return;
+      state.currentTrack = data;
 
-    // Playback Controller
-    async function playNextTrack(targetReleaseId = null, targetFilename = null) {
-      trackTitle.textContent = 'Requesting release from server catalog...';
-      trackFilename.textContent = 'Preparing in-browser P2P download...';
-      swarmNotice.style.display = 'none';
-      clearTimeout(state.watchdogTimer);
+      trackTitle.textContent = data.title || 'Connecting to radio stream...';
+      trackFilename.textContent = data.filename || '—';
+      trackGenre.textContent = data.genre || '—';
 
-      try {
-        let releaseData = null;
-        if (targetReleaseId) {
-          const res = await fetch(`/api/releases/${targetReleaseId}`);
-          releaseData = await res.json();
-        } else {
-          const res = await fetch('/api/track/next', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              pinnedTorrentId: state.pinnedReleaseId,
-              genreConstructor: state.constructor,
-              yearFrom: state.constructor.yearFrom,
-              yearTo: state.constructor.yearTo
-            })
-          });
-          if (!res.ok) throw new Error('No matching releases found');
-          releaseData = await res.json();
-        }
-
-        state.currentRelease = releaseData;
-        applyTrackMetadata(releaseData, targetFilename);
-        downloadAndStreamInBrowser(releaseData, targetFilename);
-      } catch (err) {
-        console.error('Play next track error', err);
-        trackTitle.textContent = 'Error: ' + err.message;
-        swarmStatusText.textContent = 'Catalog error';
-        swarmDot.className = 'status-dot danger';
-      }
-    }
-
-    function downloadAndStreamInBrowser(releaseData, targetFilename = null) {
-      const client = getBrowserClient();
-      if (!client) {
-        trackTitle.textContent = 'WebTorrent engine loading... please click Play';
-        return;
-      }
-
-      // Cleanup prior torrent
-      if (state.browserTorrent) {
-        try { state.browserTorrent.destroy(); } catch {}
-        state.browserTorrent = null;
-      }
-
-      peersEl.textContent = '0';
-      speedEl.textContent = '0 KB/s';
-      progressText.textContent = '0%';
-      swarmStatusText.textContent = 'Connecting to WebRTC trackers...';
-      swarmDot.className = 'status-dot buffering';
-      swarmNotice.style.display = 'none';
-
-      // Ensure magnet contains active WebRTC WebSocket trackers
-      let magnet = releaseData.magnet;
-      for (const tr of window.WEBTORRENT_ANNOUNCE) {
-        if (!magnet.includes(encodeURIComponent(tr))) {
-          magnet += `&tr=${encodeURIComponent(tr)}`;
-        }
-      }
-
-      // Swarm watchdog timer (15 seconds)
-      let downloadedBytes = 0;
-      clearTimeout(state.watchdogTimer);
-      state.watchdogTimer = setTimeout(() => {
-        if (downloadedBytes === 0 && (!state.browserTorrent || state.browserTorrent.numPeers === 0)) {
-          swarmNotice.style.display = 'flex';
-          swarmStatusText.textContent = '0 WebRTC seeders found';
-          if (autoSkipCheckbox.checked) {
-            console.log('Auto-skipping release with 0 WebRTC seeders:', releaseData.title);
-            setTimeout(() => skipTrack(false), 1200);
-          }
-        }
-      }, 15000);
-
-      try {
-        state.browserTorrent = client.add(magnet, {
-          deselect: true,
-          announce: window.WEBTORRENT_ANNOUNCE
-        }, (torrent) => {
-          torrent.on('error', (err) => console.warn('Torrent notice:', err?.message || err));
-          torrent.on('warning', (w) => console.warn('Torrent warning:', w?.message || w));
-
-          torrent.on('wire', (wire, addr) => {
-            peersEl.textContent = torrent.numPeers;
-            swarmDot.className = 'status-dot';
-            swarmStatusText.textContent = `${torrent.numPeers} WebRTC peer${torrent.numPeers === 1 ? '' : 's'}`;
-            swarmNotice.style.display = 'none';
-          });
-
-          torrent.on('download', (bytes) => {
-            downloadedBytes += bytes;
-            clearTimeout(state.watchdogTimer);
-            swarmNotice.style.display = 'none';
-            speedEl.textContent = `${(torrent.downloadSpeed / 1024).toFixed(1)} KB/s`;
-            progressText.textContent = `${Math.round(torrent.progress * 100)}%`;
-          });
-
-          const audioExts = ['.mp3', '.m4a', '.flac', '.ogg', '.wav'];
-          const candidates = torrent.files.filter((f) => {
-            const ext = f.name.slice(f.name.lastIndexOf('.')).toLowerCase();
-            return audioExts.includes(ext) && f.length > 0;
-          });
-
-          if (candidates.length === 0) {
-            trackTitle.textContent = 'No playable audio tracks found, skipping...';
-            return setTimeout(() => skipTrack(false), 2000);
-          }
-
-          // Cache file list to server if missing
-          if (!releaseData.files || releaseData.files.length === 0) {
-            const fileInfo = candidates.map(f => ({ name: f.name, length: f.length, path: f.path }));
-            fetch(`/api/releases/${releaseData.id}/files`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ files: fileInfo })
-            }).catch(() => {});
-          }
-
-          // Select audio file
-          let file = null;
-          if (targetFilename) {
-            file = candidates.find(f => f.name === targetFilename) || candidates[0];
-          } else if (state.isPinned || state.pinnedReleaseId === releaseData.id) {
-            // Guarantee no repeating songs from the same pinned release!
-            if (!state.pinnedPlayedTracks[releaseData.id]) {
-              state.pinnedPlayedTracks[releaseData.id] = new Set();
-            }
-            const playedSet = state.pinnedPlayedTracks[releaseData.id];
-            const unplayed = candidates.filter(f => !playedSet.has(f.name));
-
-            if (unplayed.length > 0) {
-              file = unplayed[0];
-            } else {
-              // All tracks played once; reset set and loop
-              playedSet.clear();
-              file = candidates[0];
-            }
-            playedSet.add(file.name);
-          } else {
-            file = candidates[0];
-          }
-
-          trackFilename.textContent = file.name;
-          generateWaveformForTrack(file.name);
-
-          // Focus bandwidth on selected song
-          file.select();
-
-          // Stream audio to element
-          file.renderTo(audio, { autoplay: true }, (err) => {
-            if (err) {
-              console.warn('renderTo error, attempting blob fallback:', err);
-              file.getBlobURL((blobErr, url) => {
-                if (!blobErr && url) {
-                  audio.src = url;
-                  audio.play().catch(() => {});
-                }
-              });
-            } else {
-              audio.play().catch((playErr) => {
-                console.log('Autoplay deferred until user interaction');
-              });
-            }
-          });
-
-          // Record playback to server history (synced across devices)
-          fetch('/api/user/history', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              torrent_id: releaseData.id,
-              title: releaseData.title,
-              filename: file.name,
-              genre: releaseData.genre,
-              year_start: releaseData.year_start,
-              year_end: releaseData.year_end
-            })
-          }).catch(() => {});
-        });
-      } catch (addErr) {
-        console.error('Failed to add torrent:', addErr);
-        swarmNotice.style.display = 'flex';
-      }
-    }
-
-    // Swarm notice actions
-    noticeSkipBtn.addEventListener('click', () => skipTrack(false));
-    noticeCopyMagnetBtn.addEventListener('click', () => {
-      if (state.currentRelease?.magnet) {
-        navigator.clipboard.writeText(state.currentRelease.magnet);
-        noticeCopyMagnetBtn.textContent = '✓ Copied!';
-        setTimeout(() => noticeCopyMagnetBtn.textContent = '🧲 Copy Magnet', 2000);
-      }
-    });
-    noticeMarkDeadBtn.addEventListener('click', async () => {
-      if (state.currentRelease?.id) {
-        await fetch(`/api/releases/${state.currentRelease.id}/status`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ status: 'dead' })
-        });
-        skipTrack(false);
-      }
-    });
-
-    function applyTrackMetadata(release, filename = null) {
-      trackTitle.textContent = release.title || 'Unknown Release';
-      trackFilename.textContent = filename || 'Loading track...';
-      trackGenre.textContent = release.genre || '—';
-
-      const yrStart = release.year_start || release.year;
-      const yrEnd = release.year_end || release.year;
+      const yrStart = data.year_start || data.year;
+      const yrEnd = data.year_end || data.year;
       trackYear.textContent = yrStart ? (yrStart === yrEnd ? yrStart : `${yrStart}–${yrEnd}`) : '—';
 
-      state.isPinned = state.pinnedReleaseId === release.id;
+      peersEl.textContent = data.peers ?? 0;
+      speedEl.textContent = `${((data.downloadSpeed ?? 0) / 1024).toFixed(1)} KB/s`;
+      progressText.textContent = `${data.progress ?? 0}%`;
+
+      state.isPinned = Boolean(data.isPinned);
       pinBtn.classList.toggle('pinned', state.isPinned);
       pinBtn.textContent = state.isPinned ? '📌 Release Pinned' : '📌 Pin Release';
       playerPinBadge.classList.toggle('visible', state.isPinned);
 
-      favReleaseBtn.classList.toggle('active', Boolean(release.isReleaseFavorite));
-      favReleaseBtn.textContent = release.isReleaseFavorite ? '♥ Release' : '♡ Release';
+      favReleaseBtn.classList.toggle('active', Boolean(data.isReleaseFavorite));
+      favReleaseBtn.textContent = data.isReleaseFavorite ? '♥ Release' : '♡ Release';
 
-      // Update Filter Badge
+      favSongBtn.classList.toggle('active', Boolean(data.isTrackFavorite));
+      favSongBtn.textContent = data.isTrackFavorite ? '♥ Song' : '♡ Song';
+
+      prefetchBadge.textContent = data.nextTrackReady ? 'Prefetch Ready' : 'Prefetching...';
+      prefetchBadge.style.color = data.nextTrackReady ? '#38bdf8' : '#a1a1aa';
+
+      if (data.peers > 0) {
+        swarmDot.className = 'status-dot';
+        swarmStatusText.textContent = `${data.peers} BitTorrent peers (TCP/uTP)`;
+      } else {
+        swarmDot.className = 'status-dot buffering';
+        swarmStatusText.textContent = 'Connecting to BitTorrent swarm...';
+      }
+
+      // Update active filter badge
       let filterDesc = 'All';
-      const nonEmpty = state.constructor.groups.filter(g => g.genres.length > 0);
+      const groups = data.currentFilter?.genreConstructor?.groups || [];
+      const nonEmpty = groups.filter(g => g.genres && g.genres.length > 0);
       if (nonEmpty.length > 0) {
         filterDesc = nonEmpty.map(g => g.genres.join('/')).join(' & ');
       }
-      if (state.constructor.yearFrom || state.constructor.yearTo) {
-        filterDesc += ` [${state.constructor.yearFrom || '…'}–${state.constructor.yearTo || '…'}]`;
+      const yFrom = data.currentFilter?.yearFrom;
+      const yTo = data.currentFilter?.yearTo;
+      if (yFrom || yTo) {
+        filterDesc += ` [${yFrom || '…'}–${yTo || '…'}]`;
       }
       activeFilterBadge.textContent = `Filter: ${filterDesc}`;
+
+      // Update stream source if track/slot changed
+      if (data.slotId && data.slotId !== state.currentSlotId) {
+        state.currentSlotId = data.slotId;
+        generateWaveformForTrack(data.filename || data.title);
+        audio.src = `/api/stream?slotId=${data.slotId}&t=${Date.now()}`;
+        if (state.isPlaying) {
+          audio.play().catch(() => {});
+        }
+      }
     }
 
+    async function pollStatus() {
+      try {
+        const res = await fetch('/api/status');
+        if (res.ok) {
+          const data = await res.json();
+          syncStatus(data);
+        }
+      } catch (err) {
+        console.warn('Poll status error', err);
+      }
+    }
+
+    setInterval(pollStatus, 2000);
+
+    // Playback Controls
     playBtn.addEventListener('click', () => {
+      if (!audio.src || audio.src === window.location.href) {
+        audio.src = `/api/stream?t=${Date.now()}`;
+      }
+
       if (audio.paused) {
         audio.play().then(() => {
           state.isPlaying = true;
@@ -1407,30 +1176,20 @@
       }
     });
 
-    // Navigation Tabs
-    document.querySelectorAll('.nav-tab').forEach((tab) => {
-      tab.addEventListener('click', () => {
-        document.querySelectorAll('.nav-tab').forEach((t) => t.classList.remove('active'));
-        document.querySelectorAll('.tab-content').forEach((c) => c.classList.remove('active'));
-        tab.classList.add('active');
-        const targetId = tab.getAttribute('data-tab');
-        document.getElementById(targetId).classList.add('active');
+    async function skipTrack(ban = false) {
+      try {
+        trackTitle.textContent = 'Switching to next track...';
+        swarmStatusText.textContent = 'Loading track...';
+        swarmDot.className = 'status-dot buffering';
 
-        if (targetId === 'tabHistory') loadHistory();
-        if (targetId === 'tabReleases') loadReleases(true);
-      });
-    });
-
-    // Controls
-    function skipTrack(ban = false) {
-      if (ban && state.currentRelease?.id) {
-        fetch(`/api/releases/${state.currentRelease.id}/status`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ status: 'banned' })
-        });
+        const endpoint = ban ? '/api/ban' : '/api/skip';
+        const res = await fetch(endpoint, { method: 'POST' });
+        const data = await res.json();
+        syncStatus(data);
+        loadHistory();
+      } catch (err) {
+        console.error('Skip track error', err);
       }
-      playNextTrack();
     }
 
     skipBtn.addEventListener('click', () => skipTrack(false));
@@ -1442,52 +1201,46 @@
 
     prevBtn.addEventListener('click', async () => {
       try {
-        const res = await fetch('/api/user/history?limit=2');
-        const d = await res.json();
-        if (d.history && d.history.length >= 2) {
-          const prev = d.history[1];
-          playNextTrack(prev.torrent_id, prev.filename);
-        } else {
-          alert('No previous track in history');
+        const res = await fetch('/api/prev', { method: 'POST' });
+        if (!res.ok) {
+          const errData = await res.json();
+          alert(errData.error || 'Cannot play previous track');
+          return;
         }
-      } catch (e) {
-        console.error('Prev error', e);
+        const data = await res.json();
+        syncStatus(data);
+        loadHistory();
+      } catch (err) {
+        console.error('Prev track error', err);
       }
     });
 
-    pinBtn.addEventListener('click', () => {
-      if (!state.currentRelease?.id) return;
-      if (state.pinnedReleaseId === state.currentRelease.id) {
-        state.pinnedReleaseId = null;
-      } else {
-        state.pinnedReleaseId = state.currentRelease.id;
+    pinBtn.addEventListener('click', async () => {
+      try {
+        const res = await fetch('/api/pin', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ torrentId: state.currentTrack?.dbId })
+        });
+        const data = await res.json();
+        syncStatus(data);
+      } catch (err) {
+        console.error('Pin release error', err);
       }
-      state.isPinned = Boolean(state.pinnedReleaseId);
-      pinBtn.classList.toggle('pinned', state.isPinned);
-      pinBtn.textContent = state.isPinned ? '📌 Release Pinned' : '📌 Pin Release';
-      playerPinBadge.classList.toggle('visible', state.isPinned);
-
-      // Sync pinned setting to server across devices
-      fetch('/api/user/settings', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pinned_release_id: state.pinnedReleaseId })
-      }).catch(() => {});
     });
 
     favSongBtn.addEventListener('click', async () => {
-      if (!trackFilename.textContent) return;
       try {
         const res = await fetch('/api/user/favorites/track', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            title: state.currentRelease?.title,
-            filename: trackFilename.textContent,
-            genre: state.currentRelease?.genre,
-            year_start: state.currentRelease?.year_start,
-            year_end: state.currentRelease?.year_end,
-            torrent_id: state.currentRelease?.id
+            title: state.currentTrack?.title,
+            filename: state.currentTrack?.filename,
+            genre: state.currentTrack?.genre,
+            year_start: state.currentTrack?.year_start,
+            year_end: state.currentTrack?.year_end,
+            torrent_id: state.currentTrack?.dbId
           })
         });
         const data = await res.json();
@@ -1499,12 +1252,11 @@
     });
 
     favReleaseBtn.addEventListener('click', async () => {
-      if (!state.currentRelease?.id) return;
       try {
         const res = await fetch('/api/user/favorites/release', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ id: state.currentRelease.id })
+          body: JSON.stringify({ id: state.currentTrack?.dbId })
         });
         const data = await res.json();
         favReleaseBtn.classList.toggle('active', data.isFavorite === 1);
@@ -1515,6 +1267,26 @@
       }
     });
 
+    // Play Specific Track (History / Release Manager / Current Release Drawer)
+    async function playSpecificTrack(torrentId, filename = null, pin = false) {
+      try {
+        trackTitle.textContent = 'Loading selected track...';
+        swarmStatusText.textContent = 'Buffering...';
+        swarmDot.className = 'status-dot buffering';
+
+        const res = await fetch('/api/play', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ torrentId, filename, pin })
+        });
+        const data = await res.json();
+        syncStatus(data);
+        loadHistory();
+      } catch (err) {
+        console.error('Play specific track error', err);
+      }
+    }
+
     // Browse Current Release Drawer
     toggleCurrentTracksBtn.addEventListener('click', async () => {
       if (currentReleaseDrawer.style.display === 'block') {
@@ -1524,19 +1296,19 @@
       currentReleaseDrawer.style.display = 'block';
       currentTracksList.innerHTML = '<div class="scroll-loader">Loading tracklist...</div>';
       try {
-        const res = await fetch(`/api/releases/${state.currentRelease?.id}/files`);
+        const res = await fetch('/api/current/files');
         const data = await res.json();
         const files = data.files || [];
 
         if (files.length === 0) {
-          currentTracksList.innerHTML = '<div class="scroll-loader">No tracks cached yet. Let the torrent buffer to discover tracks.</div>';
+          currentTracksList.innerHTML = '<div class="scroll-loader">No audio tracks found in this release</div>';
           return;
         }
 
         currentTracksList.innerHTML = '';
         files.forEach((f, idx) => {
           const row = document.createElement('div');
-          const isPlaying = f.name === trackFilename.textContent;
+          const isPlaying = f.name === state.currentTrack?.filename;
           row.className = `track-row ${isPlaying ? 'playing' : ''}`;
           const mb = (f.length / (1024 * 1024)).toFixed(1);
 
@@ -1554,7 +1326,7 @@
           const playFileBtn = row.querySelector('.btn-play-file');
           if (playFileBtn) {
             playFileBtn.addEventListener('click', () => {
-              playNextTrack(state.currentRelease.id, f.name);
+              playSpecificTrack(data.id, f.name);
               currentReleaseDrawer.style.display = 'none';
             });
           }
@@ -1568,6 +1340,20 @@
 
     closeCurrentDrawerBtn.addEventListener('click', () => {
       currentReleaseDrawer.style.display = 'none';
+    });
+
+    // Navigation Tabs
+    document.querySelectorAll('.nav-tab').forEach((tab) => {
+      tab.addEventListener('click', () => {
+        document.querySelectorAll('.nav-tab').forEach((t) => t.classList.remove('active'));
+        document.querySelectorAll('.tab-content').forEach((c) => c.classList.remove('active'));
+        tab.classList.add('active');
+        const targetId = tab.getAttribute('data-tab');
+        document.getElementById(targetId).classList.add('active');
+
+        if (targetId === 'tabHistory') loadHistory();
+        if (targetId === 'tabReleases') loadReleases(true);
+      });
     });
 
     // History Logic
@@ -1607,12 +1393,11 @@
           `;
 
           div.querySelector('.btn-history-play').addEventListener('click', () => {
-            playNextTrack(item.torrent_id, item.filename);
+            playSpecificTrack(item.torrent_id, item.filename);
             document.querySelector('[data-tab="tabPlayer"]').click();
           });
           div.querySelector('.btn-history-pin').addEventListener('click', () => {
-            state.pinnedReleaseId = item.torrent_id;
-            playNextTrack(item.torrent_id, item.filename);
+            playSpecificTrack(item.torrent_id, item.filename, true);
             document.querySelector('[data-tab="tabPlayer"]').click();
           });
           div.querySelector('.btn-history-goto').addEventListener('click', () => {
@@ -1741,12 +1526,11 @@
       `;
 
       card.querySelector('.btn-rel-play').addEventListener('click', () => {
-        playNextTrack(r.id);
+        playSpecificTrack(r.id);
         document.querySelector('[data-tab="tabPlayer"]').click();
       });
       card.querySelector('.btn-rel-pin').addEventListener('click', () => {
-        state.pinnedReleaseId = r.id;
-        playNextTrack(r.id);
+        playSpecificTrack(r.id, null, true);
         document.querySelector('[data-tab="tabPlayer"]').click();
       });
       card.querySelector('.btn-rel-fav').addEventListener('click', async (e) => {
@@ -1782,7 +1566,7 @@
           const files = data.files || [];
 
           if (files.length === 0) {
-            tracksContainer.innerHTML = '<div class="scroll-loader">Tracklist not yet cached. Click Play to discover tracks in browser.</div>';
+            tracksContainer.innerHTML = '<div class="scroll-loader">No audio files found in release</div>';
             return;
           }
 
@@ -1810,7 +1594,7 @@
             `;
 
             row.querySelector('.btn-track-play').addEventListener('click', () => {
-              playNextTrack(r.id, f.name);
+              playSpecificTrack(r.id, f.name);
               document.querySelector('[data-tab="tabPlayer"]').click();
             });
             listDiv.appendChild(row);
@@ -2071,13 +1855,23 @@
     applyConstructorBtn.addEventListener('click', async () => {
       applyConstructorBtn.disabled = true;
       try {
-        // Sync filter settings to server across devices
         await fetch('/api/user/settings', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ filter_json: state.constructor })
         });
-        playNextTrack();
+
+        const res = await fetch('/api/filter', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            genreConstructor: state.constructor,
+            yearFrom: state.constructor.yearFrom,
+            yearTo: state.constructor.yearTo
+          })
+        });
+        const data = await res.json();
+        syncStatus(data);
         document.querySelector('[data-tab="tabPlayer"]').click();
       } catch (e) {
         console.error('Failed to apply constructor', e);
@@ -2105,13 +1899,10 @@
             if (state.constructor.yearTo) constructorYearTo.value = state.constructor.yearTo;
           } catch {}
         }
-        if (userSettings?.pinned_release_id) {
-          state.pinnedReleaseId = userSettings.pinned_release_id;
-        }
 
         renderConstructor();
         loadReleaseCounts();
-        playNextTrack();
+        await pollStatus();
       } catch (e) {
         console.error('Init error', e);
       }
