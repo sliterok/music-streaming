@@ -494,10 +494,39 @@
       .btn-fav.active svg {
         fill: currentColor;
       }
-      .btn-pin.pinned {
-        background: var(--pin-dim);
-        border-color: rgba(245, 158, 11, 0.5);
-        color: #fcd34d;
+      .btn-fav-album.active {
+        background: rgba(245, 158, 11, 0.15);
+        border-color: rgba(245, 158, 11, 0.45);
+        color: #f59e0b;
+      }
+      .btn-fav-album.active svg {
+        fill: rgba(245, 158, 11, 0.35);
+        stroke: #f59e0b;
+      }
+      .release-icon-actions {
+        display: flex;
+        align-items: center;
+        gap: 0.4rem;
+        margin-top: 0.45rem;
+      }
+      .btn-icon-tool {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 32px;
+        height: 32px;
+        border-radius: 8px;
+        background: rgba(255, 255, 255, 0.05);
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        color: var(--text-secondary);
+        transition: all 0.15s ease;
+        cursor: pointer;
+      }
+      .btn-icon-tool:hover {
+        background: rgba(255, 255, 255, 0.14);
+        border-color: var(--accent);
+        color: #fff;
+        transform: translateY(-1px);
       }
 
       /* Form Controls */
@@ -564,16 +593,7 @@
         color: #fff;
         background: var(--accent-dim);
       }
-      .chip-pin {
-        display: none;
-        background: var(--pin-dim);
-        border-color: rgba(245, 158, 11, 0.4);
-        color: #fcd34d;
-        font-weight: 600;
-      }
-      .chip-pin.visible {
-        display: inline-flex;
-      }
+
 
       .hero-card {
         background: linear-gradient(
@@ -1082,11 +1102,13 @@
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: 0.75rem;
+        gap: 0.65rem;
         padding: 0.52rem 0.75rem;
         border-radius: var(--radius-sm);
         font-size: 0.84rem;
         transition: background 0.12s ease;
+        cursor: pointer;
+        user-select: none;
       }
       .track-row:hover {
         background: var(--bg-hover);
@@ -1119,6 +1141,38 @@
         font-size: 0.74rem;
         color: var(--text-muted);
         flex-shrink: 0;
+      }
+      .track-row-actions {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.35rem;
+        flex-shrink: 0;
+      }
+      .btn-track-action {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 26px;
+        height: 26px;
+        border-radius: 6px;
+        background: rgba(255, 255, 255, 0.05);
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        color: var(--text-muted);
+        cursor: pointer;
+        transition: all 0.15s ease;
+      }
+      .btn-track-action:hover {
+        background: rgba(255, 255, 255, 0.14);
+        border-color: rgba(255, 255, 255, 0.2);
+        color: #fff;
+      }
+      .btn-track-action.btn-track-fav.active {
+        color: var(--heart);
+        border-color: rgba(244, 63, 94, 0.4);
+        background: var(--heart-dim);
+      }
+      .btn-track-action.btn-track-fav.active svg {
+        fill: currentColor;
       }
 
       /* Animated Equalizer Bars */
@@ -1573,14 +1627,37 @@
         top: 0;
         left: 0;
         right: 0;
-        height: 3px;
+        height: 4px;
         background: rgba(255, 255, 255, 0.08);
+        cursor: pointer;
+        z-index: 10;
+      }
+      .mini-progress-track::before {
+        content: '';
+        position: absolute;
+        top: -12px;
+        bottom: -12px;
+        left: 0;
+        right: 0;
         cursor: pointer;
       }
       .mini-progress-track:hover {
-        height: 5px;
+        height: 6px;
+      }
+      .mini-progress-buffer {
+        position: absolute;
+        top: 0;
+        left: 0;
+        height: 100%;
+        width: 0%;
+        background: rgba(255, 255, 255, 0.22);
+        pointer-events: none;
+        transition: width 0.15s ease;
       }
       .mini-progress-fill {
+        position: absolute;
+        top: 0;
+        left: 0;
         height: 100%;
         width: 0%;
         background: linear-gradient(90deg, var(--accent), var(--accent-2));
@@ -1970,6 +2047,30 @@
           max-height: none;
         }
       }
+
+      /* 4K & Ultra-HD Display Scaling */
+      @media (min-width: 2400px) {
+        html {
+          font-size: 19px;
+        }
+        .mini-progress-track {
+          height: 6px;
+        }
+        .mini-progress-track:hover {
+          height: 9px;
+        }
+      }
+      @media (min-width: 3200px) {
+        html {
+          font-size: 22px;
+        }
+        .mini-progress-track {
+          height: 8px;
+        }
+        .mini-progress-track:hover {
+          height: 12px;
+        }
+      }
     </style>
   </head>
   <body>
@@ -2189,7 +2290,7 @@
                     type="button"
                     class="chip chip-clickable"
                     id="activeFilterBadge"
-                    title="Open Radio Tuner"
+                    title="Station Tuner (G)"
                   >
                     <svg
                       width="13"
@@ -2205,20 +2306,6 @@
                     </svg>
                     <span id="activeFilterText">Station: All Releases</span>
                   </button>
-                  <span class="chip chip-pin chip-clickable" id="playerPinBadge" title="Album Mode: Click to return to Radio rotation">
-                    <svg
-                      width="12"
-                      height="12"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="2.2"
-                    >
-                      <circle cx="12" cy="12" r="10" />
-                      <circle cx="12" cy="12" r="3" />
-                    </svg>
-                    <span id="playerPinBadgeText">Album Mode</span>
-                  </span>
                 </div>
                 <button
                   type="button"
@@ -2273,14 +2360,18 @@
                       >
                     </div>
 
-                    <div class="release-tools-row">
+                    <div class="release-icon-actions" role="toolbar" aria-label="Release Actions">
                       <button
                         type="button"
-                        class="btn btn-sm"
+                        class="btn-icon-tool"
                         id="toggleCurrentTracksBtn"
+                        title="Release Tracklist (T)"
+                        aria-label="View Release Tracklist"
                       >
                         <svg
                           viewBox="0 0 24 24"
+                          width="16"
+                          height="16"
                           fill="none"
                           stroke="currentColor"
                           stroke-width="2"
@@ -2292,17 +2383,19 @@
                           <line x1="3" y1="12" x2="3.01" y2="12" />
                           <line x1="3" y1="18" x2="3.01" y2="18" />
                         </svg>
-                        Release Tracklist
                       </button>
                       <button
                         type="button"
-                        class="btn btn-sm"
+                        class="btn-icon-tool"
                         id="copyCurrentMagnetBtn"
                         style="display: none"
-                        title="Copy magnet link of current release"
+                        title="Copy Magnet Link"
+                        aria-label="Copy Magnet Link"
                       >
                         <svg
                           viewBox="0 0 24 24"
+                          width="16"
+                          height="16"
                           fill="none"
                           stroke="currentColor"
                           stroke-width="2"
@@ -2311,18 +2404,20 @@
                             d="M6 15V4h4v11a2 2 0 0 0 4 0V4h4v11a6 6 0 0 1-12 0z"
                           />
                         </svg>
-                        Copy Magnet
                       </button>
                       <a
                         id="openCurrentMagnetLink"
                         href="#"
                         target="_blank"
-                        class="btn btn-sm"
+                        class="btn-icon-tool"
                         style="display: none"
-                        title="Open in desktop torrent client"
+                        title="Open in Torrent Client (↗)"
+                        aria-label="Open in Torrent Client"
                       >
                         <svg
                           viewBox="0 0 24 24"
+                          width="16"
+                          height="16"
                           fill="none"
                           stroke="currentColor"
                           stroke-width="2"
@@ -2333,7 +2428,6 @@
                           <polyline points="15 3 21 3 21 9" />
                           <line x1="10" y1="14" x2="21" y2="3" />
                         </svg>
-                        Open Client
                       </a>
                     </div>
                   </div>
@@ -2386,43 +2480,7 @@
                       type="button"
                       id="favSongBtn"
                       class="btn btn-sm btn-fav"
-                      title="Like this song"
-                    >
-                      <svg
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        stroke-width="2"
-                      >
-                        <path
-                          d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"
-                        />
-                      </svg>
-                      <span>Song</span>
-                    </button>
-                    <button
-                      type="button"
-                      id="favReleaseBtn"
-                      class="btn btn-sm btn-fav"
-                      title="Like this release"
-                    >
-                      <svg
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        stroke-width="2"
-                      >
-                        <path
-                          d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"
-                        />
-                      </svg>
-                      <span>Release</span>
-                    </button>
-                    <button
-                      type="button"
-                      id="pinBtn"
-                      class="btn btn-sm btn-pin"
-                      title="Album Mode: Play through this album in track order (click to switch back to Radio)"
+                      title="Like Track (F)"
                     >
                       <svg
                         viewBox="0 0 24 24"
@@ -2431,13 +2489,50 @@
                         fill="none"
                         stroke="currentColor"
                         stroke-width="2"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
+                      >
+                        <path
+                          d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"
+                        />
+                      </svg>
+                      <span>Track</span>
+                    </button>
+                    <button
+                      type="button"
+                      id="favReleaseBtn"
+                      class="btn btn-sm btn-fav-album"
+                      title="Like Release / Album (A)"
+                    >
+                      <svg
+                        viewBox="0 0 24 24"
+                        width="14"
+                        height="14"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
                       >
                         <circle cx="12" cy="12" r="10" />
                         <circle cx="12" cy="12" r="3" />
                       </svg>
-                      <span id="pinBtnText">Album Mode</span>
+                      <span>Album</span>
+                    </button>
+                    <button
+                      type="button"
+                      id="banBtn"
+                      class="btn btn-sm btn-danger"
+                      title="Ban Release from Rotation (B)"
+                    >
+                      <svg
+                        viewBox="0 0 24 24"
+                        width="14"
+                        height="14"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                      >
+                        <circle cx="12" cy="12" r="10" />
+                        <line x1="4.93" y1="4.93" x2="19.07" y2="19.07" />
+                      </svg>
+                      <span>Ban</span>
                     </button>
                   </div>
 
@@ -2446,22 +2541,23 @@
                       type="button"
                       class="ctrl-btn"
                       id="shuffleBtn"
-                      title="Shuffle: Off (Sequential order)"
-                      aria-label="Toggle Shuffle"
+                      title="Shuffle: Station Radio (S)"
+                      aria-label="Cycle Shuffle Mode"
                     >
-                      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <svg id="shuffleIcon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                         <polyline points="16 3 21 3 21 8" />
                         <line x1="4" y1="20" x2="21" y2="3" />
                         <polyline points="21 16 21 21 16 21" />
                         <line x1="15" y1="15" x2="21" y2="21" />
                         <line x1="4" y1="4" x2="9" y2="9" />
                       </svg>
+                      <span class="ctrl-sub-badge" id="shuffleBadge" style="display: none;">R</span>
                     </button>
                     <button
                       type="button"
                       class="skip-btn"
                       id="prevBtn"
-                      title="Previous Track (Shift + Left)"
+                      title="Previous Track (Shift + ←)"
                     >
                       <svg viewBox="0 0 24 24">
                         <path d="M6 6h2v12H6zm3.5 6l8.5 6V6z" />
@@ -2481,7 +2577,7 @@
                       type="button"
                       class="skip-btn"
                       id="skipBtn"
-                      title="Next Track (Shift + Right)"
+                      title="Next Track (Shift + →)"
                     >
                       <svg viewBox="0 0 24 24">
                         <path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z" />
@@ -2491,8 +2587,8 @@
                       type="button"
                       class="ctrl-btn"
                       id="loopBtn"
-                      title="Loop: Off"
-                      aria-label="Toggle Loop Mode"
+                      title="Loop: Off (R)"
+                      aria-label="Cycle Loop Mode"
                     >
                       <svg id="loopIcon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                         <polyline points="17 1 21 5 17 9" />
@@ -2532,26 +2628,10 @@
                         max="1"
                         step="0.02"
                         value="0.9"
+                        title="Volume (↑ / ↓)"
                         aria-label="Volume"
                       />
                     </div>
-                    <button
-                      type="button"
-                      id="banBtn"
-                      class="btn btn-sm btn-danger"
-                      title="Ban this release permanently"
-                    >
-                      <svg
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        stroke-width="2"
-                      >
-                        <circle cx="12" cy="12" r="10" />
-                        <line x1="4.93" y1="4.93" x2="19.07" y2="19.07" />
-                      </svg>
-                      Ban
-                    </button>
                   </div>
                 </div>
 
@@ -2924,8 +3004,9 @@
           <div
             class="mini-progress-track"
             id="miniProgressTrack"
-            title="Click to seek"
+            title="Seek (← / →)"
           >
+            <div class="mini-progress-buffer" id="miniProgressBuffer"></div>
             <div class="mini-progress-fill" id="miniProgressFill"></div>
           </div>
 
@@ -3021,6 +3102,7 @@
               max="1"
               step="0.02"
               value="0.9"
+              title="Volume (↑ / ↓)"
               aria-label="Volume"
             />
           </div>
@@ -3238,9 +3320,9 @@
         currentTrackSeed: null,
         currentMagnet: null,
         isPlaying: false,
-        isPinned: false,
-        shuffle: false,
+        shuffleMode: "radio",
         loopMode: "off",
+        drawerTorrentId: null,
         lastVolume: 0.9,
         zoomWindow: null,
         user: null,
@@ -3276,10 +3358,9 @@
       const skipBtn = document.getElementById("skipBtn");
       const prevBtn = document.getElementById("prevBtn");
       const shuffleBtn = document.getElementById("shuffleBtn");
+      const shuffleBadge = document.getElementById("shuffleBadge");
       const loopBtn = document.getElementById("loopBtn");
       const loopBadge = document.getElementById("loopBadge");
-      const pinBtn = document.getElementById("pinBtn");
-      const pinBtnText = document.getElementById("pinBtnText");
       const favSongBtn = document.getElementById("favSongBtn");
       const favReleaseBtn = document.getElementById("favReleaseBtn");
       const banBtn = document.getElementById("banBtn");
@@ -3299,6 +3380,7 @@
       const dockVolumeSlider = document.getElementById("dockVolumeSlider");
       const dockTime = document.getElementById("dockTime");
       const miniProgressTrack = document.getElementById("miniProgressTrack");
+      const miniProgressBuffer = document.getElementById("miniProgressBuffer");
       const miniProgressFill = document.getElementById("miniProgressFill");
 
       // Track info & status
@@ -3309,8 +3391,6 @@
       const trackYear = document.getElementById("trackYear");
       const peersEl = document.getElementById("peers");
       const speedEl = document.getElementById("speed");
-      const playerPinBadge = document.getElementById("playerPinBadge");
-      const playerPinBadgeText = document.getElementById("playerPinBadgeText");
       const activeFilterBadge = document.getElementById("activeFilterBadge");
       const activeFilterText = document.getElementById("activeFilterText");
       const swarmDot = document.getElementById("swarmDot");
@@ -3446,10 +3526,18 @@
         return state.user?.id || localStorage.getItem("radio_user_id") || 1;
       }
 
+      const myDeviceId =
+        localStorage.getItem("radio_device_id") ||
+        "dev_" + Math.random().toString(36).slice(2, 9) + Date.now().toString(36);
+      localStorage.setItem("radio_device_id", myDeviceId);
+
       function apiFetch(url, options = {}) {
         const headers = Object.assign({}, options.headers || {});
         if (!headers["x-user-id"]) {
           headers["x-user-id"] = getUserId();
+        }
+        if (!headers["x-device-id"]) {
+          headers["x-device-id"] = myDeviceId;
         }
         return fetch(url, { ...options, headers });
       }
@@ -3550,14 +3638,18 @@
       // Playback progress reporting for cross-device sync
       let progressReportTimer = null;
       function reportPlaybackProgress(extra = {}) {
-        if (!audio.duration || !isFinite(audio.duration)) return;
+        const hasExtra = Object.keys(extra).length > 0;
+        if (!hasExtra && (!audio.duration || !isFinite(audio.duration))) return;
+        const pos = audio.currentTime && isFinite(audio.currentTime) ? audio.currentTime : 0;
+        const dur = audio.duration && isFinite(audio.duration) ? audio.duration : 0;
         apiFetch("/api/user/playback", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            position: audio.currentTime || 0,
-            duration: audio.duration || 0,
+            position: pos,
+            duration: dur,
             isPlaying: !audio.paused,
+            deviceId: myDeviceId,
             ...extra,
           }),
         }).catch(() => {});
@@ -3581,10 +3673,26 @@
 
       function updateShuffleUI() {
         if (!shuffleBtn) return;
-        shuffleBtn.classList.toggle("active", Boolean(state.shuffle));
-        shuffleBtn.title = state.shuffle
-          ? "Shuffle: On"
-          : "Shuffle: Off (Sequential order)";
+        const mode = state.shuffleMode || "radio";
+        if (mode === "release_shuffle") {
+          shuffleBtn.classList.add("active");
+          if (shuffleBadge) {
+            shuffleBadge.textContent = "R";
+            shuffleBadge.style.display = "inline-block";
+          }
+          shuffleBtn.title =
+            "Shuffle: Release Mode (Shuffling tracks inside release) (S)";
+        } else if (mode === "radio") {
+          shuffleBtn.classList.add("active");
+          if (shuffleBadge) shuffleBadge.style.display = "none";
+          shuffleBtn.title =
+            "Shuffle: Station Radio (Random track per release) (S)";
+        } else {
+          shuffleBtn.classList.remove("active");
+          if (shuffleBadge) shuffleBadge.style.display = "none";
+          shuffleBtn.title =
+            "Shuffle: Off (Playing releases sequentially in order) (S)";
+        }
       }
 
       function updateLoopUI() {
@@ -3593,29 +3701,38 @@
         if (mode === "track") {
           loopBtn.classList.add("active");
           if (loopBadge) loopBadge.style.display = "inline-block";
-          loopBtn.title = "Loop: Current Track (Repeating this track)";
+          loopBtn.title = "Loop: Current Track (Repeating this track) (R)";
         } else if (mode === "release") {
           loopBtn.classList.add("active");
           if (loopBadge) loopBadge.style.display = "none";
-          loopBtn.title = "Loop: Release (Will loop back to track 1)";
+          loopBtn.title = "Loop: Release (Will loop back to track 1) (R)";
         } else {
           loopBtn.classList.remove("active");
           if (loopBadge) loopBadge.style.display = "none";
-          loopBtn.title = "Loop: Off";
+          loopBtn.title = "Loop: Off (R)";
         }
       }
 
-      function toggleShuffle() {
-        state.shuffle = !state.shuffle;
+      function cycleShuffleMode() {
+        const modes = ["radio", "release_shuffle", "sequential"];
+        const currentIdx = modes.indexOf(state.shuffleMode || "radio");
+        const nextMode = modes[(currentIdx + 1) % modes.length];
+        state.shuffleMode = nextMode;
         updateShuffleUI();
-        showToast(
-          state.shuffle ? "Shuffle: On" : "Shuffle: Off (Playing in order)",
-          "info",
-        );
+        if (nextMode === "radio") {
+          showToast("Shuffle: Radio (Random track per release)", "info");
+        } else if (nextMode === "release_shuffle") {
+          showToast("Shuffle: Release (Shuffling tracks inside release)", "info");
+        } else {
+          showToast(
+            "Shuffle: Off (Playing releases sequentially in order)",
+            "info",
+          );
+        }
         apiFetch("/api/user/playback", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ shuffle: state.shuffle }),
+          body: JSON.stringify({ shuffleMode: state.shuffleMode }),
         }).catch(() => {});
       }
 
@@ -3841,7 +3958,11 @@
           }
         }
         const buffFrac = dur > 0 ? Math.min(1, maxBuffered / dur) : 0;
-        bufferInfo.textContent = `Buffered: ${Math.round(buffFrac * 100)}%`;
+        const buffPct = Math.round(buffFrac * 100);
+        bufferInfo.textContent = `Buffered: ${buffPct}%`;
+        if (miniProgressBuffer) {
+          miniProgressBuffer.style.width = `${buffPct}%`;
+        }
 
         const totalBars = cachedBaseBars.length;
         if (totalBars > 0) {
@@ -4218,15 +4339,21 @@
         sidebarSpeed.textContent = speedStr;
         progressText.textContent = `${data.progress ?? 0}%`;
 
-        state.isPinned = Boolean(data.isPinned || data.isAlbumMode);
-        pinBtn.classList.toggle("pinned", state.isPinned);
-        pinBtnText.textContent = state.isPinned ? "Album Locked" : "Album Mode";
-        pinBtn.title = state.isPinned
-          ? "Album Mode: Playing through this release (click to switch back to Radio)"
-          : "Album Mode: Lock playback to this release in track order";
-        playerPinBadge.classList.toggle("visible", state.isPinned);
-        if (playerPinBadgeText) {
-          playerPinBadgeText.textContent = "Album Mode";
+        // Cross-device handover: if another device is actively playing, pause this device
+        if (
+          data.activeDeviceId &&
+          data.activeDeviceId !== myDeviceId &&
+          data.playbackState === "playing"
+        ) {
+          if (!audio.paused) {
+            audio.pause();
+            state.isPlaying = false;
+            setPlayVisualState(false);
+            if ("mediaSession" in navigator)
+              navigator.mediaSession.playbackState = "paused";
+            stopProgressReporting();
+            showToast("Playback active on another device", "info");
+          }
         }
 
         // Cross-device synced volume
@@ -4240,9 +4367,12 @@
           }
         }
 
-        // Cross-device synced shuffle & loop mode
-        if (data.shuffle !== undefined) {
-          state.shuffle = Boolean(data.shuffle);
+        // Cross-device synced shuffle mode & loop mode
+        if (data.shuffleMode !== undefined) {
+          state.shuffleMode = data.shuffleMode;
+          updateShuffleUI();
+        } else if (data.shuffle !== undefined) {
+          state.shuffleMode = data.shuffle ? "radio" : "sequential";
           updateShuffleUI();
         }
         if (data.loopMode !== undefined) {
@@ -4319,6 +4449,15 @@
           openCurrentMagnetLink.style.display = "none";
         }
 
+        // Auto-update Current Release Tracklist drawer if open
+        if (currentReleaseDrawer.classList.contains("open")) {
+          if (state.drawerTorrentId !== data.dbId) {
+            loadCurrentReleaseTracks();
+          } else {
+            updateCurrentReleaseActiveTrack(data.filename);
+          }
+        }
+
         // Slot / track change
         if (data.slotId && data.slotId !== state.currentSlotId) {
           state.currentSlotId = data.slotId;
@@ -4334,7 +4473,10 @@
           renderWaveformBars();
           updateMediaSessionMetadata(data);
 
-          const wasPlaying = state.isPlaying;
+          // Only resume playback if THIS device was the active playing device
+          const wasPlaying =
+            state.isPlaying &&
+            (!data.activeDeviceId || data.activeDeviceId === myDeviceId);
           isChangingTrack = true;
           audio.src = `/api/stream?slotId=${data.slotId}&t=${Date.now()}`;
 
@@ -4370,6 +4512,12 @@
                 isChangingTrack = false;
               });
           } else {
+            if (!audio.paused) {
+              audio.pause();
+            }
+            state.isPlaying = false;
+            setPlayVisualState(false);
+            stopProgressReporting();
             isChangingTrack = false;
           }
         } else {
@@ -4437,6 +4585,8 @@
               setPlayVisualState(true);
               if ("mediaSession" in navigator)
                 navigator.mediaSession.playbackState = "playing";
+              startProgressReporting();
+              reportPlaybackProgress({ isPlaying: true, deviceId: myDeviceId });
             })
             .catch((e) => console.warn("Audio play error", e));
         } else {
@@ -4445,6 +4595,8 @@
           setPlayVisualState(false);
           if ("mediaSession" in navigator)
             navigator.mediaSession.playbackState = "paused";
+          stopProgressReporting();
+          reportPlaybackProgress({ isPlaying: false, deviceId: myDeviceId });
         }
       }
 
@@ -4504,34 +4656,8 @@
       prevBtn.addEventListener("click", playPrevious);
       dockPrevBtn.addEventListener("click", playPrevious);
 
-      async function toggleAlbumMode(torrentId = null) {
-        try {
-          const targetId = torrentId || state.currentTrack?.dbId;
-          const res = await apiFetch("/api/album-mode", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ torrentId: targetId }),
-          });
-          const data = await res.json();
-          syncStatus(data);
-          const isAlbum = Boolean(data.isAlbumMode ?? data.isPinned);
-          showToast(
-            isAlbum
-              ? "Album Mode On — playing this album sequentially"
-              : "Album Mode Off — back to radio rotation",
-            "success",
-          );
-        } catch (err) {
-          console.error("Album mode toggle error", err);
-        }
-      }
-
-      pinBtn.addEventListener("click", () => toggleAlbumMode());
-      if (playerPinBadge) {
-        playerPinBadge.addEventListener("click", () => toggleAlbumMode());
-      }
       if (shuffleBtn) {
-        shuffleBtn.addEventListener("click", toggleShuffle);
+        shuffleBtn.addEventListener("click", cycleShuffleMode);
       }
       if (loopBtn) {
         loopBtn.addEventListener("click", cycleLoopMode);
@@ -4630,20 +4756,32 @@
         } else if (e.code === "ArrowLeft" && audio.duration) {
           audio.currentTime = Math.max(0, (audio.currentTime || 0) - 10);
           updateWaveform();
+        } else if (e.code === "ArrowUp") {
+          e.preventDefault();
+          updateVolumeUI(Math.min(1, (audio.volume || 0.9) + 0.05));
+        } else if (e.code === "ArrowDown") {
+          e.preventDefault();
+          updateVolumeUI(Math.max(0, (audio.volume || 0.9) - 0.05));
         } else if (e.key === "m" || e.key === "M") {
           muteBtn.click();
         } else if (e.key === "s" || e.key === "S") {
-          toggleShuffle();
+          cycleShuffleMode();
         } else if (e.key === "r" || e.key === "R") {
           cycleLoopMode();
+        } else if (e.key === "f" || e.key === "F") {
+          favSongBtn.click();
+        } else if (e.key === "a" || e.key === "A") {
+          favReleaseBtn.click();
+        } else if (e.key === "b" || e.key === "B") {
+          banBtn.click();
+        } else if (e.key === "t" || e.key === "T") {
+          toggleCurrentTracksBtn.click();
+        } else if (e.key === "g" || e.key === "G") {
+          activeFilterBadge.click();
         }
       });
 
-      async function playSpecificTrack(
-        torrentId,
-        filename = null,
-        pin = false,
-      ) {
+      async function playSpecificTrack(torrentId, filename = null) {
         try {
           state.isPlaying = true;
           setPlayVisualState(true);
@@ -4653,7 +4791,11 @@
           const res = await apiFetch("/api/play", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ torrentId, filename, pin }),
+            body: JSON.stringify({
+              torrentId,
+              filename,
+              deviceId: myDeviceId,
+            }),
           });
           syncStatus(await res.json());
           loadHistory();
@@ -4664,17 +4806,14 @@
       }
 
       // ==================== CURRENT RELEASE TRACKLIST ====================
-      toggleCurrentTracksBtn.addEventListener("click", async () => {
-        if (currentReleaseDrawer.classList.contains("open")) {
-          currentReleaseDrawer.classList.remove("open");
-          return;
-        }
-        currentReleaseDrawer.classList.add("open");
+      async function loadCurrentReleaseTracks(force = false) {
+        if (!currentReleaseDrawer.classList.contains("open") && !force) return;
         currentTracksList.innerHTML =
           '<div class="empty-state">Loading release tracklist...</div>';
         try {
           const res = await apiFetch("/api/current/files");
           const data = await res.json();
+          state.drawerTorrentId = data.id;
           const files = data.files || [];
 
           if (data.magnet) {
@@ -4696,31 +4835,135 @@
             const isPlaying = f.name === state.currentTrack?.filename;
             const row = document.createElement("div");
             row.className = `track-row ${isPlaying ? "playing" : ""}`;
+            row.dataset.filename = f.name;
             const mb = (f.length / (1024 * 1024)).toFixed(1);
 
             row.innerHTML = `
-            <span class="track-row-num">${idx + 1}</span>
-            <div class="track-row-name" title="${escapeHtml(f.name)}">
-              ${escapeHtml(f.name)}
-              ${isPlaying ? '<span class="eq-bars"><i></i><i></i><i></i></span>' : ""}
-            </div>
-            <span class="track-row-size">${mb} MB</span>
-            ${!isPlaying ? '<button type="button" class="btn btn-xs btn-primary btn-play-file">Play</button>' : ""}
-          `;
+              <span class="track-row-num">${idx + 1}</span>
+              <div class="track-row-name" title="${escapeHtml(f.name)}">
+                ${escapeHtml(f.name)}
+                ${isPlaying ? '<span class="eq-bars"><i></i><i></i><i></i></span>' : ""}
+              </div>
+              <span class="track-row-size">${mb} MB</span>
+              <div class="track-row-actions">
+                <button type="button" class="btn-track-action btn-track-fav ${f.isFavorite ? "active" : ""}" title="Like Track (F)">
+                  <svg viewBox="0 0 24 24" width="13" height="13" fill="${f.isFavorite ? "currentColor" : "none"}" stroke="currentColor" stroke-width="2">
+                    <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/>
+                  </svg>
+                </button>
+                <button type="button" class="btn-track-action btn-track-copy" title="Copy Track Name">
+                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
+                    <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
+                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+                  </svg>
+                </button>
+              </div>
+            `;
 
-            const btn = row.querySelector(".btn-play-file");
-            if (btn) {
-              btn.addEventListener("click", () => {
-                playSpecificTrack(data.id, f.name);
-                currentReleaseDrawer.classList.remove("open");
-              });
-            }
+            // Clicking whole row plays the track!
+            row.addEventListener("click", () => {
+              playSpecificTrack(data.id, f.name);
+            });
+
+            // Like track button
+            const favBtn = row.querySelector(".btn-track-fav");
+            favBtn.addEventListener("click", async (e) => {
+              e.stopPropagation();
+              try {
+                const favRes = await apiFetch("/api/user/favorites/track", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    title: state.currentTrack?.title,
+                    filename: f.name,
+                    torrent_id: data.id,
+                  }),
+                });
+                const favData = await favRes.json();
+                f.isFavorite = Boolean(favData.isFavorite);
+                favBtn.classList.toggle("active", f.isFavorite);
+                favBtn
+                  .querySelector("svg")
+                  .setAttribute(
+                    "fill",
+                    f.isFavorite ? "currentColor" : "none",
+                  );
+                showToast(
+                  f.isFavorite
+                    ? "Added to Liked Songs"
+                    : "Removed from Liked Songs",
+                  "success",
+                );
+                loadFavorites();
+                if (f.name === state.currentTrack?.filename) {
+                  favSongBtn.classList.toggle("active", f.isFavorite);
+                  dockFavSongBtn.classList.toggle("active", f.isFavorite);
+                }
+              } catch (err) {
+                showToast("Failed to update track favorite", "error");
+              }
+            });
+
+            // Copy track name button
+            const copyBtn = row.querySelector(".btn-track-copy");
+            copyBtn.addEventListener("click", async (e) => {
+              e.stopPropagation();
+              try {
+                await navigator.clipboard.writeText(f.name);
+              } catch {
+                const ta = document.createElement("textarea");
+                ta.value = f.name;
+                document.body.appendChild(ta);
+                ta.select();
+                document.execCommand("copy");
+                document.body.removeChild(ta);
+              }
+              showToast("Copied track name to clipboard", "success");
+              copyBtn.innerHTML =
+                '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg>';
+              setTimeout(() => {
+                copyBtn.innerHTML =
+                  '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+              }, 1500);
+            });
+
             currentTracksList.appendChild(row);
           });
         } catch (e) {
           console.error("Current files error", e);
           currentTracksList.innerHTML =
             '<div class="empty-state">Failed to load tracklist</div>';
+        }
+      }
+
+      function updateCurrentReleaseActiveTrack(currentFilename) {
+        if (!currentFilename) return;
+        document
+          .querySelectorAll("#currentTracksList .track-row")
+          .forEach((row) => {
+            const isPlaying = row.dataset.filename === currentFilename;
+            row.classList.toggle("playing", isPlaying);
+            const nameEl = row.querySelector(".track-row-name");
+            if (nameEl) {
+              let eq = nameEl.querySelector(".eq-bars");
+              if (isPlaying && !eq) {
+                const eqSpan = document.createElement("span");
+                eqSpan.className = "eq-bars";
+                eqSpan.innerHTML = "<i></i><i></i><i></i>";
+                nameEl.appendChild(eqSpan);
+              } else if (!isPlaying && eq) {
+                eq.remove();
+              }
+            }
+          });
+      }
+
+      toggleCurrentTracksBtn.addEventListener("click", () => {
+        if (currentReleaseDrawer.classList.contains("open")) {
+          currentReleaseDrawer.classList.remove("open");
+        } else {
+          currentReleaseDrawer.classList.add("open");
+          loadCurrentReleaseTracks(true);
         }
       });
 
@@ -4765,7 +5008,6 @@
               </div>
             </div>
             <div class="row-actions">
-              <button type="button" class="btn btn-xs btn-history-pin" title="Play in Album Mode">Album</button>
               ${item.magnet ? `<button type="button" class="btn btn-xs btn-history-magnet" title="Copy magnet link">Magnet</button>` : ""}
               ${item.magnet ? `<a class="btn btn-xs" href="${escapeHtml(item.magnet)}" target="_blank" title="Open in torrent client">↗</a>` : ""}
               <button type="button" class="btn btn-xs btn-ghost btn-history-goto" title="Find in Library">Library</button>
@@ -4776,12 +5018,6 @@
               .querySelector(".btn-history-play")
               .addEventListener("click", () => {
                 playSpecificTrack(item.torrent_id, item.filename);
-                switchTab("tabPlayer");
-              });
-            div
-              .querySelector(".btn-history-pin")
-              .addEventListener("click", () => {
-                playSpecificTrack(item.torrent_id, item.filename, true);
                 switchTab("tabPlayer");
               });
             const magBtn = div.querySelector(".btn-history-magnet");
@@ -4875,7 +5111,6 @@
             </div>
           </div>
           <div class="row-actions">
-            <button type="button" class="btn btn-xs btn-fav-pin" title="Play in Album Mode">Album</button>
             ${item.magnet ? `<button type="button" class="btn btn-xs btn-fav-magnet" title="Copy magnet link">Magnet</button>` : ""}
             ${item.magnet ? `<a class="btn btn-xs" href="${escapeHtml(item.magnet)}" target="_blank" title="Open in torrent client">↗</a>` : ""}
             <button type="button" class="btn btn-xs btn-danger btn-fav-remove" title="Remove from favorites">Unlike</button>
@@ -4884,14 +5119,6 @@
 
           div.querySelector(".btn-fav-play").addEventListener("click", () => {
             playSpecificTrack(item.torrent_id, isTrack ? item.filename : null);
-            switchTab("tabPlayer");
-          });
-          div.querySelector(".btn-fav-pin").addEventListener("click", () => {
-            playSpecificTrack(
-              item.torrent_id,
-              isTrack ? item.filename : null,
-              true,
-            );
             switchTab("tabPlayer");
           });
           const magBtn = div.querySelector(".btn-fav-magnet");
@@ -5062,7 +5289,6 @@
           <div class="row-actions" style="flex-wrap:wrap;">
             <button type="button" class="btn btn-xs btn-primary btn-rel-play">Play</button>
             <button type="button" class="btn btn-xs btn-rel-tracks">Tracks</button>
-            <button type="button" class="btn btn-xs btn-rel-pin" title="Play in Album Mode">Album</button>
             ${r.magnet ? `<button type="button" class="btn btn-xs btn-rel-magnet">Magnet</button>` : ""}
             ${r.magnet ? `<a class="btn btn-xs" href="${escapeHtml(r.magnet)}" target="_blank" title="Open in torrent client">↗</a>` : ""}
             <button type="button" class="btn btn-xs btn-fav btn-rel-fav ${r.is_favorite ? "active" : ""}" title="Favorite release">
@@ -5084,10 +5310,6 @@
 
         card.querySelector(".btn-rel-play").addEventListener("click", () => {
           playSpecificTrack(r.id);
-          switchTab("tabPlayer");
-        });
-        card.querySelector(".btn-rel-pin").addEventListener("click", () => {
-          playSpecificTrack(r.id, null, true);
           switchTab("tabPlayer");
         });
         card

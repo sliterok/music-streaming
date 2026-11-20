@@ -46,18 +46,16 @@ export function pickTrackFromCandidates(candidates, options = {}) {
   }
 
   const session = options.session;
-  const isAlbumMode = Boolean(session?.pinnedReleaseId || options.isAlbumMode || options.avoidFiles !== undefined);
-  const isShuffle = options.shuffle !== undefined ? Boolean(options.shuffle) : Boolean(session?.shuffle);
+  const shuffleMode = options.shuffleMode || session?.shuffleMode || 'radio';
   const loopMode = options.loopMode || session?.loopMode || 'off'; // 'off' | 'release' | 'track'
 
-  // Standard radio mode (random track from this torrent)
-  if (!isAlbumMode) {
+  // Radio mode: every track is from random torrent (random track from this torrent)
+  if (shuffleMode === 'radio') {
     return candidates[Math.floor(Math.random() * candidates.length)];
   }
 
-  // Album Mode:
-  // Option A: Shuffle is turned ON
-  if (isShuffle) {
+  // Release Shuffle mode: shuffle tracks inside this release
+  if (shuffleMode === 'release_shuffle') {
     let unplayed = candidates;
     if (options.avoidFiles && options.avoidFiles.size > 0) {
       unplayed = candidates.filter((f) => !options.avoidFiles.has(f.name) && !options.avoidFiles.has(f.path));
@@ -65,16 +63,16 @@ export function pickTrackFromCandidates(candidates, options = {}) {
     if (unplayed.length > 0) {
       return unplayed[Math.floor(Math.random() * unplayed.length)];
     }
-    // All tracks played in this shuffle cycle
+    // All tracks played in this release
     if (loopMode === 'release') {
-      if (session) session.pinnedFilesPlayed.clear();
+      if (session?.releaseFilesPlayed) session.releaseFilesPlayed.clear();
       return candidates[Math.floor(Math.random() * candidates.length)];
     }
-    // Loop is off: end of release reached
+    // Release finished: return null to advance to next torrent
     return null;
   }
 
-  // Option B: Sequential (Default!)
+  // Sequential mode: play tracks 1..N in order
   if (options.currentFilename) {
     const currentIndex = candidates.findIndex(
       (f) => f.name === options.currentFilename || f.path === options.currentFilename
@@ -85,25 +83,11 @@ export function pickTrackFromCandidates(candidates, options = {}) {
       }
       // Reached the end of the release
       if (loopMode === 'release') {
-        if (session) session.pinnedFilesPlayed.clear();
         return candidates[0]; // Loop back to Track 1
       }
-      // Loop is off: end of release reached
+      // Release finished: return null to advance to next torrent
       return null;
     }
-  }
-
-  // Starting fresh or currentFilename not found:
-  if (options.avoidFiles && options.avoidFiles.size > 0) {
-    const unplayed = candidates.filter((f) => !options.avoidFiles.has(f.name) && !options.avoidFiles.has(f.path));
-    if (unplayed.length > 0) {
-      return unplayed[0];
-    }
-    if (loopMode === 'release') {
-      if (session) session.pinnedFilesPlayed.clear();
-      return candidates[0];
-    }
-    return null;
   }
 
   return candidates[0];
@@ -117,8 +101,7 @@ export class UserPlaybackSession {
     this.nextSlot = null;
     this.isPrefetching = false;
     this.isInitializing = true;
-    this.pinnedReleaseId = null;
-    this.pinnedFilesPlayed = new Set();
+    this.releaseFilesPlayed = new Set();
     this.currentHistoryId = null;
     this.lastActive = Date.now();
     this.retiredSlots = new Map();
@@ -148,12 +131,12 @@ export class UserPlaybackSession {
       } catch {}
     }
     this.currentFilter = filter;
-    this.pinnedReleaseId = settings?.pinned_release_id ? parseInt(settings.pinned_release_id, 10) : null;
     this.volume = settings?.volume !== undefined && settings?.volume !== null ? Number(settings.volume) : 0.9;
     this.playbackPosition = Number(settings?.playback_position) || 0;
     this.playbackDuration = Number(settings?.playback_duration) || 0;
     this.playbackState = settings?.playback_state || 'paused';
-    this.shuffle = Boolean(settings?.shuffle);
+    this.shuffleMode = settings?.shuffle_mode || (settings?.shuffle ? 'radio' : 'sequential');
+    this.activeDeviceId = settings?.active_device_id || null;
     this.loopMode = settings?.loop_mode || 'off'; // 'off' | 'release' | 'track'
     this.playbackUpdatedAt = Date.now();
   }
@@ -170,11 +153,16 @@ export class UserPlaybackSession {
     return Math.round(this.playbackPosition * 10) / 10;
   }
 
-  updatePlaybackState({ volume, position, duration, isPlaying, shuffle, loopMode } = {}) {
+  updatePlaybackState({ volume, position, duration, isPlaying, shuffleMode, shuffle, loopMode, deviceId } = {}) {
     this.lastActive = Date.now();
     let changed = false;
     const updates = {};
 
+    if (deviceId !== undefined && deviceId !== null) {
+      this.activeDeviceId = String(deviceId);
+      updates.active_device_id = this.activeDeviceId;
+      changed = true;
+    }
     if (volume !== undefined && volume !== null) {
       this.volume = Math.max(0, Math.min(1, Number(volume)));
       updates.volume = this.volume;
@@ -192,19 +180,42 @@ export class UserPlaybackSession {
       changed = true;
     }
     if (isPlaying !== undefined && isPlaying !== null) {
-      this.playbackState = isPlaying ? 'playing' : 'paused';
-      this.playbackUpdatedAt = Date.now();
-      updates.playback_state = this.playbackState;
-      changed = true;
-    }
-    if (shuffle !== undefined && shuffle !== null) {
-      const nextShuffle = Boolean(shuffle);
-      if (this.shuffle !== nextShuffle) {
-        this.shuffle = nextShuffle;
-        updates.shuffle = this.shuffle ? 1 : 0;
+      const nextState = isPlaying ? 'playing' : 'paused';
+      if (this.playbackState !== nextState) {
+        this.playbackState = nextState;
+        this.playbackUpdatedAt = Date.now();
+        updates.playback_state = this.playbackState;
         changed = true;
-        // Invalidate prefetch when shuffle changes
-        if (this.nextSlot && this.pinnedReleaseId) {
+      }
+      if (isPlaying && deviceId) {
+        this.activeDeviceId = String(deviceId);
+        updates.active_device_id = this.activeDeviceId;
+        changed = true;
+      }
+    }
+    if (shuffleMode !== undefined && shuffleMode !== null) {
+      if (['radio', 'release_shuffle', 'sequential'].includes(shuffleMode)) {
+        if (this.shuffleMode !== shuffleMode) {
+          this.shuffleMode = shuffleMode;
+          updates.shuffle_mode = this.shuffleMode;
+          updates.shuffle = this.shuffleMode === 'sequential' ? 0 : 1;
+          changed = true;
+          // Invalidate prefetch when shuffle mode changes
+          if (this.nextSlot) {
+            this.engine.destroySlot(this.nextSlot, this);
+            this.nextSlot = null;
+            this.prefetchNext();
+          }
+        }
+      }
+    } else if (shuffle !== undefined && shuffle !== null) {
+      const nextMode = shuffle ? 'radio' : 'sequential';
+      if (this.shuffleMode !== nextMode) {
+        this.shuffleMode = nextMode;
+        updates.shuffle_mode = this.shuffleMode;
+        updates.shuffle = shuffle ? 1 : 0;
+        changed = true;
+        if (this.nextSlot) {
           this.engine.destroySlot(this.nextSlot, this);
           this.nextSlot = null;
           this.prefetchNext();
@@ -213,9 +224,11 @@ export class UserPlaybackSession {
     }
     if (loopMode !== undefined && loopMode !== null) {
       if (['off', 'release', 'track'].includes(loopMode)) {
-        this.loopMode = loopMode;
-        updates.loop_mode = this.loopMode;
-        changed = true;
+        if (this.loopMode !== loopMode) {
+          this.loopMode = loopMode;
+          updates.loop_mode = this.loopMode;
+          changed = true;
+        }
       }
     }
 
@@ -289,17 +302,17 @@ export class UserPlaybackSession {
     return this.currentSlot;
   }
 
-  async skip(banCurrent = false) {
+  async skip(banCurrent = false, deviceId = null) {
     this.lastActive = Date.now();
+    if (deviceId) {
+      this.activeDeviceId = String(deviceId);
+      statements.updateUserSettings(this.userId, { active_device_id: this.activeDeviceId });
+    }
     if (this.currentSlot) {
       if (banCurrent) {
         statements.updateStatus.run('banned', this.currentSlot.dbId);
         console.log(`[User ${this.userId} Banned] ${this.currentSlot.title}`);
-        if (this.pinnedReleaseId === this.currentSlot.dbId) {
-          this.pinnedReleaseId = null;
-          this.pinnedFilesPlayed.clear();
-          statements.updateUserSettings(this.userId, { pinned_release_id: null });
-        }
+        this.releaseFilesPlayed.clear();
       }
       this.engine.destroySlot(this.currentSlot, this);
       this.currentSlot = null;
@@ -319,13 +332,17 @@ export class UserPlaybackSession {
     return this.getStatus();
   }
 
-  async prev() {
+  async prev(deviceId = null) {
     this.lastActive = Date.now();
+    if (deviceId) {
+      this.activeDeviceId = String(deviceId);
+      statements.updateUserSettings(this.userId, { active_device_id: this.activeDeviceId });
+    }
 
-    // If in Album Mode and NOT shuffled, go to the previous track in the album tracklist!
-    if (this.pinnedReleaseId && !this.shuffle && this.currentSlot?.filename) {
+    // If in Sequential Mode, try playing the previous track from the current release
+    if (this.shuffleMode === 'sequential' && this.currentSlot?.dbId && this.currentSlot?.filename) {
       try {
-        const files = await this.engine.inspectTorrentFiles(this.pinnedReleaseId);
+        const files = await this.engine.inspectTorrentFiles(this.currentSlot.dbId);
         if (files && files.length > 0) {
           files.sort((a, b) =>
             (a.path || a.name).localeCompare(b.path || b.name, undefined, { numeric: true, sensitivity: 'base' })
@@ -335,9 +352,10 @@ export class UserPlaybackSession {
           );
           if (idx > 0) {
             return await this.playSpecificTrack({
-              torrentId: this.pinnedReleaseId,
+              torrentId: this.currentSlot.dbId,
               filename: files[idx - 1].name,
-              isPrev: true
+              isPrev: true,
+              deviceId: this.activeDeviceId
             });
           }
         }
@@ -355,16 +373,17 @@ export class UserPlaybackSession {
       torrentId: prevItem.torrent_id,
       filename: prevItem.filename,
       isPrev: true,
-      historyId: prevItem.id
+      historyId: prevItem.id,
+      deviceId: this.activeDeviceId
     });
   }
 
   async playSpecificTrack({
     torrentId,
     filename = null,
-    pin = false,
     isPrev = false,
-    historyId = null
+    historyId = null,
+    deviceId = null
   } = {}) {
     this.lastActive = Date.now();
     const row = statements.getTorrentById.get(torrentId);
@@ -372,10 +391,9 @@ export class UserPlaybackSession {
       throw new Error(`Torrent with ID ${torrentId} not found.`);
     }
 
-    if (pin) {
-      this.pinnedReleaseId = torrentId;
-      this.pinnedFilesPlayed.clear();
-      statements.updateUserSettings(this.userId, { pinned_release_id: this.pinnedReleaseId });
+    if (deviceId) {
+      this.activeDeviceId = String(deviceId);
+      statements.updateUserSettings(this.userId, { active_device_id: this.activeDeviceId });
     }
 
     // Invalidate prefetch
@@ -390,9 +408,9 @@ export class UserPlaybackSession {
     }
 
     this.currentSlot = await this.engine.loadTorrentTrack(row, { preferredFilename: filename });
-
-    if (this.pinnedReleaseId === torrentId) {
-      this.pinnedFilesPlayed.add(this.currentSlot.filename);
+    this.releaseFilesPlayed.clear();
+    if (this.currentSlot?.filename) {
+      this.releaseFilesPlayed.add(this.currentSlot.filename);
     }
 
     if (isPrev && historyId) {
@@ -405,34 +423,7 @@ export class UserPlaybackSession {
     return this.getStatus();
   }
 
-  togglePinRelease(targetTorrentId = null) {
-    this.lastActive = Date.now();
-    const idToPin = targetTorrentId || this.currentSlot?.dbId;
-    if (!idToPin) {
-      throw new Error('No release currently playing to pin.');
-    }
-
-    if (this.pinnedReleaseId === idToPin) {
-      this.pinnedReleaseId = null;
-      this.pinnedFilesPlayed.clear();
-      console.log(`[User ${this.userId} Unpinned] Release ${idToPin}`);
-    } else {
-      this.pinnedReleaseId = idToPin;
-      this.pinnedFilesPlayed.clear();
-      if (this.currentSlot?.dbId === idToPin && this.currentSlot?.filename) {
-        this.pinnedFilesPlayed.add(this.currentSlot.filename);
-      }
-      console.log(`[User ${this.userId} Pinned] Release ${idToPin}`);
-    }
-
-    statements.updateUserSettings(this.userId, { pinned_release_id: this.pinnedReleaseId });
-
-    if (this.nextSlot) {
-      this.engine.destroySlot(this.nextSlot, this);
-      this.nextSlot = null;
-      this.prefetchNext();
-    }
-
+  togglePinRelease() {
     return this.getStatus();
   }
 
@@ -498,11 +489,7 @@ export class UserPlaybackSession {
       `[User ${this.userId}] Filter changed: ${query.groups.length} groups, years=${targetYearFrom ?? 'any'}-${targetYearTo ?? 'any'} (${matching.count} matches)`
     );
 
-    if (this.pinnedReleaseId) {
-      this.pinnedReleaseId = null;
-      this.pinnedFilesPlayed.clear();
-      statements.updateUserSettings(this.userId, { pinned_release_id: null });
-    }
+    this.releaseFilesPlayed.clear();
 
     if (this.nextSlot) {
       this.engine.destroySlot(this.nextSlot, this);
@@ -521,7 +508,7 @@ export class UserPlaybackSession {
   getCurrentReleaseFiles() {
     this.lastActive = Date.now();
     const slot = this.currentSlot;
-    if (!slot?.dbId) return { id: null, magnet: null, files: [] };
+    if (!slot?.dbId) return { id: null, title: null, magnet: null, files: [] };
 
     let files = [];
     if (slot.torrent?.files) {
@@ -534,7 +521,8 @@ export class UserPlaybackSession {
           name: f.name,
           path: f.path,
           length: f.length,
-          isPlaying: f.name === slot.filename
+          isPlaying: f.name === slot.filename,
+          isFavorite: statements.isTrackFavorite(slot.title, f.name, this.userId)
         }));
     } else {
       const row = statements.getTorrentById.get(slot.dbId);
@@ -542,14 +530,19 @@ export class UserPlaybackSession {
         try {
           files = JSON.parse(row.file_list).map((f) => ({
             ...f,
-            isPlaying: f.name === slot.filename
+            isPlaying: f.name === slot.filename,
+            isFavorite: statements.isTrackFavorite(slot.title, f.name, this.userId)
           }));
         } catch {}
       }
     }
 
+    files.sort((a, b) =>
+      (a.path || a.name).localeCompare(b.path || b.name, undefined, { numeric: true, sensitivity: 'base' })
+    );
+
     const magnet = slot.dbId ? (statements.getTorrentById.get(slot.dbId)?.magnet || null) : null;
-    return { id: slot.dbId, magnet, files };
+    return { id: slot.dbId, title: slot.title, magnet, files };
   }
 
   getStatus() {
@@ -578,21 +571,16 @@ export class UserPlaybackSession {
       downloadSpeed: slot?.torrent?.downloadSpeed ?? 0,
       progress: slot?.file ? Math.round(slot.file.progress * 100) : 0,
       nextTrackReady: Boolean(this.nextSlot),
-      // Album Mode rebranding (with backward compatibility)
-      isPinned: Boolean(this.pinnedReleaseId),
-      isAlbumMode: Boolean(this.pinnedReleaseId),
-      pinnedReleaseId: this.pinnedReleaseId,
-      albumReleaseId: this.pinnedReleaseId,
       isReleaseFavorite: isReleaseFav,
       isTrackFavorite: isTrackFav,
       currentFilter: this.currentFilter,
       currentHistoryId: this.currentHistoryId,
-      // Synced volume & playback state
       volume: this.volume,
       playbackPosition: this.getCurrentPlaybackPosition(),
       playbackDuration: this.playbackDuration,
       playbackState: this.playbackState,
-      shuffle: this.shuffle,
+      shuffleMode: this.shuffleMode,
+      activeDeviceId: this.activeDeviceId,
       loopMode: this.loopMode
     };
   }
@@ -687,14 +675,14 @@ export class RadioEngine {
     return session.getStatus();
   }
 
-  async skip(banCurrent = false, userId = 1) {
+  async skip(banCurrent = false, userId = 1, deviceId = null) {
     const session = await this.getOrCreateSession(userId);
-    return await session.skip(banCurrent);
+    return await session.skip(banCurrent, deviceId);
   }
 
-  async prev(userId = 1) {
+  async prev(userId = 1, deviceId = null) {
     const session = await this.getOrCreateSession(userId);
-    return await session.prev();
+    return await session.prev(deviceId);
   }
 
   async playSpecificTrack(params = {}, userId = 1) {
@@ -727,53 +715,54 @@ export class RadioEngine {
       throw new Error('Exceeded max consecutive dead torrent retries.');
     }
 
-    // 1. PINNED RELEASE / ALBUM MODE LOGIC
-    if (session.pinnedReleaseId) {
-      const row = statements.getTorrentById.get(session.pinnedReleaseId);
-      if (!row || row.status !== 'active') {
-        console.warn(`[User ${session.userId}] Album Mode release ${session.pinnedReleaseId} inactive, unpinning.`);
-        session.pinnedReleaseId = null;
-        session.pinnedFilesPlayed.clear();
-        statements.updateUserSettings(session.userId, { pinned_release_id: null });
-      } else {
+    const shuffleMode = session.shuffleMode || 'radio';
+
+    // 1. SEQUENTIAL MODE: play release tracks in order from track 1 to end
+    if (shuffleMode === 'sequential' && session.currentSlot?.dbId && session.currentSlot?.filename) {
+      const row = statements.getTorrentById.get(session.currentSlot.dbId);
+      if (row && row.status === 'active') {
         try {
           const slot = await this.loadTorrentTrack(row, {
-            avoidFiles: session.pinnedFilesPlayed,
-            shuffle: session.shuffle,
+            currentFilename: session.currentSlot.filename,
+            shuffleMode: 'sequential',
             loopMode: session.loopMode,
-            currentFilename: session.currentSlot?.filename,
             session
           });
           if (slot) {
-            session.pinnedFilesPlayed.add(slot.filename);
             return slot;
           }
-
-          // Album finished in sequential mode and loop is off
-          console.log(`[User ${session.userId}] Finished album "${row.title}", returning to radio rotation.`);
-          session.pinnedReleaseId = null;
-          session.pinnedFilesPlayed.clear();
-          statements.updateUserSettings(session.userId, { pinned_release_id: null });
+          console.log(`[User ${session.userId}] Sequential album "${row.title}" complete. Advancing to next release.`);
         } catch (err) {
-          console.warn(`[User ${session.userId} Album Track Skip] ${err.message}`);
-          session.pinnedFilesPlayed.clear();
-          try {
-            const slot = await this.loadTorrentTrack(row, {
-              shuffle: session.shuffle,
-              loopMode: session.loopMode,
-              currentFilename: session.currentSlot?.filename,
-              session
-            });
-            if (slot) {
-              session.pinnedFilesPlayed.add(slot.filename);
-              return slot;
-            }
-          } catch {}
+          console.warn(`[User ${session.userId} Sequential track load failed]`, err.message);
         }
       }
     }
 
-    // 2. RANDOM ACTIVE SELECTION UNDER FILTER
+    // 2. RELEASE SHUFFLE MODE: shuffle tracks inside current release
+    if (shuffleMode === 'release_shuffle' && session.currentSlot?.dbId) {
+      const row = statements.getTorrentById.get(session.currentSlot.dbId);
+      if (row && row.status === 'active') {
+        try {
+          const slot = await this.loadTorrentTrack(row, {
+            avoidFiles: session.releaseFilesPlayed,
+            shuffleMode: 'release_shuffle',
+            loopMode: session.loopMode,
+            session
+          });
+          if (slot) {
+            session.releaseFilesPlayed.add(slot.filename);
+            return slot;
+          }
+          console.log(`[User ${session.userId}] Release shuffle "${row.title}" complete. Advancing to next release.`);
+          session.releaseFilesPlayed.clear();
+        } catch (err) {
+          console.warn(`[User ${session.userId} Release shuffle track load failed]`, err.message);
+          session.releaseFilesPlayed.clear();
+        }
+      }
+    }
+
+    // 3. ADVANCE TO NEXT RELEASE UNDER ACTIVE FILTER (Radio mode or when release finishes)
     const currentId = session.currentSlot?.dbId ?? 0;
     const nextId = session.nextSlot?.dbId ?? 0;
     const row = statements.pickRandomActive.get({
@@ -791,7 +780,15 @@ export class RadioEngine {
     statements.markPlayed.run(Date.now(), row.id);
 
     try {
-      return await this.loadTorrentTrack(row, { session });
+      const slot = await this.loadTorrentTrack(row, {
+        shuffleMode,
+        session
+      });
+      if (slot && shuffleMode === 'release_shuffle') {
+        session.releaseFilesPlayed.clear();
+        session.releaseFilesPlayed.add(slot.filename);
+      }
+      return slot;
     } catch (err) {
       console.warn(`[Dead/Skipped] "${row.title}" (${err.message})`);
       statements.updateStatus.run('dead', row.id);

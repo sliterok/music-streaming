@@ -68,7 +68,9 @@ db.exec(`
     playback_duration REAL DEFAULT 0,
     playback_state TEXT DEFAULT 'paused',
     shuffle INTEGER DEFAULT 0,
+    shuffle_mode TEXT DEFAULT 'radio',
     loop_mode TEXT DEFAULT 'off',
+    active_device_id TEXT,
     last_torrent_id INTEGER,
     last_filename TEXT,
     updated_at INTEGER NOT NULL
@@ -129,6 +131,12 @@ if (!userSettingsCols.includes('playback_state')) {
 }
 if (!userSettingsCols.includes('shuffle')) {
   db.exec('ALTER TABLE user_settings ADD COLUMN shuffle INTEGER DEFAULT 0');
+}
+if (!userSettingsCols.includes('shuffle_mode')) {
+  db.exec("ALTER TABLE user_settings ADD COLUMN shuffle_mode TEXT DEFAULT 'radio'");
+}
+if (!userSettingsCols.includes('active_device_id')) {
+  db.exec('ALTER TABLE user_settings ADD COLUMN active_device_id TEXT');
 }
 if (!userSettingsCols.includes('loop_mode')) {
   db.exec("ALTER TABLE user_settings ADD COLUMN loop_mode TEXT DEFAULT 'off'");
@@ -655,7 +663,11 @@ export const statements = {
   },
   getUserSettings(userId = 1) {
     const row = db.prepare('SELECT * FROM user_settings WHERE user_id = ?').get(userId);
-    return row || {
+    return row ? {
+      ...row,
+      shuffle_mode: row.shuffle_mode || (row.shuffle ? 'radio' : 'sequential'),
+      active_device_id: row.active_device_id || null
+    } : {
       user_id: userId,
       pinned_release_id: null,
       filter_json: null,
@@ -664,8 +676,10 @@ export const statements = {
       playback_position: 0,
       playback_duration: 0,
       playback_state: 'paused',
-      shuffle: 0,
+      shuffle: 1,
+      shuffle_mode: 'radio',
       loop_mode: 'off',
+      active_device_id: null,
       last_torrent_id: null,
       last_filename: null
     };
@@ -681,8 +695,12 @@ export const statements = {
     const playback_position = updates.playback_position !== undefined ? Math.max(0, Number(updates.playback_position)) : (current.playback_position ?? 0);
     const playback_duration = updates.playback_duration !== undefined ? Math.max(0, Number(updates.playback_duration)) : (current.playback_duration ?? 0);
     const playback_state = updates.playback_state !== undefined ? updates.playback_state : (current.playback_state || 'paused');
-    const shuffle = updates.shuffle !== undefined ? (updates.shuffle ? 1 : 0) : (current.shuffle ? 1 : 0);
+    const shuffle_mode = updates.shuffle_mode !== undefined
+      ? updates.shuffle_mode
+      : (updates.shuffle !== undefined ? (updates.shuffle ? 'radio' : 'sequential') : (current.shuffle_mode || 'radio'));
+    const shuffle = shuffle_mode === 'sequential' ? 0 : 1;
     const loop_mode = updates.loop_mode !== undefined ? updates.loop_mode : (current.loop_mode || 'off');
+    const active_device_id = updates.active_device_id !== undefined ? updates.active_device_id : (current.active_device_id || null);
     const last_torrent_id = updates.last_torrent_id !== undefined ? updates.last_torrent_id : current.last_torrent_id;
     const last_filename = updates.last_filename !== undefined ? updates.last_filename : current.last_filename;
 
@@ -690,12 +708,14 @@ export const statements = {
       INSERT INTO user_settings (
         user_id, pinned_release_id, filter_json, player_source,
         volume, playback_position, playback_duration, playback_state,
-        shuffle, loop_mode, last_torrent_id, last_filename, updated_at
+        shuffle, shuffle_mode, loop_mode, active_device_id,
+        last_torrent_id, last_filename, updated_at
       )
       VALUES (
         @user_id, @pinned_release_id, @filter_json, @player_source,
         @volume, @playback_position, @playback_duration, @playback_state,
-        @shuffle, @loop_mode, @last_torrent_id, @last_filename, @updated_at
+        @shuffle, @shuffle_mode, @loop_mode, @active_device_id,
+        @last_torrent_id, @last_filename, @updated_at
       )
       ON CONFLICT(user_id) DO UPDATE SET
         pinned_release_id = excluded.pinned_release_id,
@@ -706,7 +726,9 @@ export const statements = {
         playback_duration = excluded.playback_duration,
         playback_state = excluded.playback_state,
         shuffle = excluded.shuffle,
+        shuffle_mode = excluded.shuffle_mode,
         loop_mode = excluded.loop_mode,
+        active_device_id = excluded.active_device_id,
         last_torrent_id = excluded.last_torrent_id,
         last_filename = excluded.last_filename,
         updated_at = excluded.updated_at
@@ -720,7 +742,9 @@ export const statements = {
       playback_duration,
       playback_state,
       shuffle,
+      shuffle_mode,
       loop_mode,
+      active_device_id,
       last_torrent_id,
       last_filename,
       updated_at: Date.now()

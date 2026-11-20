@@ -360,7 +360,8 @@ app.get('/api/status', async (req, res) => {
 // Engine Playback Controls
 app.post('/api/skip', async (req, res) => {
   try {
-    const status = await engine.skip(false, req.userId);
+    const activeDeviceId = req.body?.deviceId || req.headers['x-device-id'] || null;
+    const status = await engine.skip(false, req.userId, activeDeviceId);
     res.json(status);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -369,7 +370,8 @@ app.post('/api/skip', async (req, res) => {
 
 app.post('/api/prev', async (req, res) => {
   try {
-    const status = await engine.prev(req.userId);
+    const activeDeviceId = req.body?.deviceId || req.headers['x-device-id'] || null;
+    const status = await engine.prev(req.userId, activeDeviceId);
     res.json(status);
   } catch (err) {
     res.status(400).json({ error: err.message });
@@ -378,7 +380,8 @@ app.post('/api/prev', async (req, res) => {
 
 app.post('/api/ban', async (req, res) => {
   try {
-    const status = await engine.skip(true, req.userId);
+    const activeDeviceId = req.body?.deviceId || req.headers['x-device-id'] || null;
+    const status = await engine.skip(true, req.userId, activeDeviceId);
     res.json(status);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -408,14 +411,17 @@ app.post('/api/album-mode', async (req, res) => {
 
 app.post('/api/user/playback', async (req, res) => {
   try {
-    const { volume, position, duration, isPlaying, shuffle, loopMode } = req.body || {};
+    const { volume, position, duration, isPlaying, shuffle, shuffleMode, loopMode, deviceId } = req.body || {};
+    const activeDeviceId = deviceId || req.headers['x-device-id'] || null;
     const status = await engine.updatePlaybackState(req.userId, {
       volume,
       position,
       duration,
       isPlaying,
       shuffle,
-      loopMode
+      shuffleMode,
+      loopMode,
+      deviceId: activeDeviceId
     });
     res.json(status);
   } catch (err) {
@@ -425,12 +431,13 @@ app.post('/api/user/playback', async (req, res) => {
 
 app.post('/api/play', async (req, res) => {
   try {
-    const { torrentId, filename, pin } = req.body || {};
+    const { torrentId, filename, deviceId } = req.body || {};
     if (!torrentId) return res.status(400).json({ error: 'Missing torrentId' });
+    const activeDeviceId = deviceId || req.headers['x-device-id'] || null;
     const status = await engine.playSpecificTrack({
       torrentId: parseInt(torrentId, 10),
       filename,
-      pin: Boolean(pin)
+      deviceId: activeDeviceId
     }, req.userId);
     res.json(status);
   } catch (err) {
