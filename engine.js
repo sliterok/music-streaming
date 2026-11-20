@@ -180,19 +180,22 @@ export class RadioEngine {
         dataTimer = setTimeout(() => {
           failAndCleanup(`Timeout waiting for first file data (${FIRST_FILE_DATA_TIMEOUT_MS / 1000}s)`);
         }, FIRST_FILE_DATA_TIMEOUT_MS);
-      });
 
-      torrent.once('download', () => {
-        if (settled || !selectedFile) return;
-        settled = true;
-        clearTimeout(dataTimer);
-        resolve({
-          dbId: row.id,
-          title: row.title,
-          torrent,
-          file: selectedFile,
-          filename: selectedFile.name
-        });
+        const onDownload = (bytes) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(dataTimer);
+          torrent.removeListener('download', onDownload);
+          resolve({
+            dbId: row.id,
+            title: row.title,
+            torrent,
+            file: selectedFile,
+            filename: selectedFile.name
+          });
+        };
+
+        torrent.on('download', onDownload);
       });
     });
   }
