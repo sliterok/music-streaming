@@ -3,12 +3,15 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Torrent Radio // Hardcore & Electronic</title>
+  <title>Torrent Radio // Hardcore & Electronic P2P</title>
+  <!-- Optional WebTorrent browser bundle for In-Browser P2P mode -->
+  <script src="https://cdn.jsdelivr.net/npm/webtorrent@latest/webtorrent.min.js"></script>
   <style>
     :root {
       --bg: #0d0d11;
       --card-bg: #16161b;
       --panel-bg: #1c1c23;
+      --panel-hover: #22222b;
       --border: #2c2c36;
       --border-focus: #38bdf8;
       --text: #e4e4e7;
@@ -21,7 +24,6 @@
       --danger-bg: #450a0a;
       --success: #22c55e;
       --warning: #f59e0b;
-      --pinned: #f59e0b;
       --heart: #f43f5e;
     }
 
@@ -30,18 +32,18 @@
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
       background: var(--bg);
       color: var(--text);
-      max-width: 820px;
-      margin: 1.5rem auto 3rem auto;
+      max-width: 860px;
+      margin: 1.25rem auto 3rem auto;
       padding: 0 1rem;
       line-height: 1.45;
     }
 
-    /* Tabs Header */
+    /* App Header */
     .app-header {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      margin-bottom: 1rem;
+      margin-bottom: 0.85rem;
       flex-wrap: wrap;
       gap: 0.5rem;
     }
@@ -51,6 +53,40 @@
       color: var(--text-muted);
       letter-spacing: 0.05em;
     }
+    .header-right {
+      display: flex;
+      align-items: center;
+      gap: 0.6rem;
+      flex-wrap: wrap;
+    }
+
+    /* Engine Mode Toggle */
+    .engine-toggle {
+      display: inline-flex;
+      background: #111115;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      overflow: hidden;
+      font-size: 0.72rem;
+    }
+    .engine-mode-btn {
+      background: transparent;
+      border: none;
+      color: var(--text-dim);
+      padding: 0.25rem 0.6rem;
+      cursor: pointer;
+      font-family: inherit;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.3rem;
+    }
+    .engine-mode-btn.active {
+      background: #0369a1;
+      color: #ffffff;
+      font-weight: 600;
+    }
+
+    /* Tabs Header */
     .nav-tabs {
       display: flex;
       gap: 0.35rem;
@@ -58,6 +94,7 @@
       padding: 0.3rem;
       border-radius: 8px;
       border: 1px solid var(--border);
+      margin-bottom: 1rem;
       flex-wrap: wrap;
     }
     .nav-tab {
@@ -96,9 +133,6 @@
     }
 
     /* Player View */
-    .player-header {
-      margin-bottom: 1rem;
-    }
     .release-tagline {
       display: flex;
       align-items: center;
@@ -130,46 +164,105 @@
       margin-bottom: 0.5rem;
       word-break: break-all;
     }
+    .player-actions-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 0.75rem;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+    }
     .track-meta-row {
       display: flex;
       gap: 0.85rem;
       font-size: 0.78rem;
       color: var(--text-muted);
       flex-wrap: wrap;
-      margin-bottom: 0.85rem;
     }
     .track-meta-row strong { color: var(--text); }
 
-    /* Waveform / Soundcloud bar chart */
+    /* SoundCloud Dual-Layer Waveform Bar Chart */
     .waveform-container {
-      background: #111115;
+      position: relative;
+      background: #111116;
       border: 1px solid var(--border);
       border-radius: 8px;
-      padding: 0.75rem 1rem 0.5rem 1rem;
+      padding: 0.65rem 0.85rem 0.4rem 0.85rem;
       margin-bottom: 1rem;
       cursor: pointer;
       user-select: none;
+      --play-pct: 0%;
     }
-    .waveform-bars {
+    .waveform-bars-wrap {
+      position: relative;
+      height: 52px;
+      margin-bottom: 0.35rem;
+    }
+    .waveform-layer {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      bottom: 0;
       display: flex;
       align-items: flex-end;
       gap: 3px;
-      height: 48px;
-      margin-bottom: 0.4rem;
+    }
+    .waveform-layer.progress {
+      pointer-events: none;
+      clip-path: inset(0 calc(100% - var(--play-pct)) 0 0);
+      transition: clip-path 0.08s linear;
     }
     .waveform-bar {
       flex: 1;
       min-width: 2px;
-      background: #2a2a34;
       border-radius: 2px;
-      transition: background 0.1s ease;
     }
-    .waveform-bar.buffered { background: #0e7490; }
-    .waveform-bar.played { background: var(--accent); }
+    .waveform-layer.base .waveform-bar { background: #262633; }
+    .waveform-layer.base .waveform-bar.buffered { background: #0e7490; }
+    .waveform-layer.progress .waveform-bar {
+      background: linear-gradient(180deg, #38bdf8 0%, #0284c7 100%);
+      box-shadow: 0 0 6px rgba(56, 189, 248, 0.4);
+    }
+    .waveform-playhead {
+      position: absolute;
+      top: -2px;
+      bottom: -2px;
+      width: 2px;
+      background: #38bdf8;
+      box-shadow: 0 0 8px #38bdf8;
+      left: var(--play-pct);
+      pointer-events: none;
+      transition: left 0.08s linear;
+    }
+    .waveform-hover-line {
+      display: none;
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: 1px;
+      background: #ffffff;
+      pointer-events: none;
+    }
+    .waveform-hover-badge {
+      display: none;
+      position: absolute;
+      top: -20px;
+      transform: translateX(-50%);
+      background: #0284c7;
+      color: #fff;
+      font-size: 0.68rem;
+      padding: 0.1rem 0.35rem;
+      border-radius: 3px;
+      pointer-events: none;
+      white-space: nowrap;
+    }
+    .waveform-container:hover .waveform-hover-line,
+    .waveform-container:hover .waveform-hover-badge { display: block; }
     .waveform-time {
       display: flex;
       justify-content: space-between;
-      font-size: 0.75rem;
+      font-size: 0.74rem;
       color: var(--text-dim);
     }
 
@@ -186,6 +279,7 @@
       display: flex;
       align-items: center;
       gap: 0.5rem;
+      flex-wrap: wrap;
     }
     button {
       background: var(--panel-bg);
@@ -201,14 +295,11 @@
       gap: 0.3rem;
       transition: all 0.15s ease;
     }
-    button:hover:not(:disabled) { background: #272733; border-color: #3f3f4e; }
+    button:hover:not(:disabled) { background: var(--panel-hover); border-color: #3f3f4e; }
     button:disabled { opacity: 0.45; cursor: not-allowed; }
     button.primary { background: var(--accent-active); border-color: var(--accent-hover); color: #fff; font-weight: 600; }
     button.primary:hover:not(:disabled) { background: var(--accent-hover); }
-    button.btn-play {
-      font-size: 1rem;
-      padding: 0.5rem 1.1rem;
-    }
+    button.btn-play { font-size: 0.95rem; padding: 0.5rem 1.15rem; }
     button.btn-pin.pinned {
       background: #78350f;
       border-color: #b45309;
@@ -220,6 +311,7 @@
       border-color: #fda4af;
       background: #4c0519;
     }
+    button.small { padding: 0.25rem 0.55rem; font-size: 0.75rem; }
     button.ban { border-color: #7f1d1d; color: #fca5a5; }
     button.ban:hover:not(:disabled) { background: var(--danger-bg); }
 
@@ -274,37 +366,52 @@
     .status-dot.buffering { background: var(--warning); animation: pulse 1s infinite; }
     @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
 
-    /* Mini Filter Strip in Player */
-    .player-filter-strip {
-      background: #111115;
+    /* Tracklist Drawer / Viewer */
+    .tracklist-drawer {
+      background: #111116;
       border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 0.6rem 0.85rem;
+      border-radius: 8px;
+      padding: 0.75rem;
+      margin-bottom: 1rem;
+    }
+    .drawer-header {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      flex-wrap: wrap;
-      gap: 0.5rem;
-      font-size: 0.78rem;
-      color: var(--text-muted);
+      margin-bottom: 0.5rem;
+      font-size: 0.82rem;
+      font-weight: 600;
     }
-    .filter-inline-controls {
+    .tracklist-items {
       display: flex;
+      flex-direction: column;
+      gap: 0.3rem;
+      max-height: 220px;
+      overflow-y: auto;
+      padding-right: 0.3rem;
+    }
+    .track-row {
+      display: flex;
+      justify-content: space-between;
       align-items: center;
-      gap: 0.5rem;
-      flex-wrap: wrap;
-    }
-    select, input[type="text"] {
       background: var(--panel-bg);
-      color: var(--text);
       border: 1px solid var(--border);
-      padding: 0.3rem 0.55rem;
+      padding: 0.35rem 0.65rem;
       border-radius: 5px;
-      font-family: inherit;
       font-size: 0.78rem;
-      outline: none;
+      gap: 0.5rem;
     }
-    select:focus, input[type="text"]:focus { border-color: var(--border-focus); }
+    .track-row.playing {
+      border-color: var(--accent);
+      background: #082f49;
+    }
+    .track-row-name {
+      flex: 1;
+      min-width: 0;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
 
     /* History View */
     .history-header {
@@ -322,13 +429,15 @@
       padding-right: 0.3rem;
     }
     .history-item {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
       background: var(--panel-bg);
       border: 1px solid var(--border);
       border-radius: 6px;
       padding: 0.5rem 0.75rem;
+    }
+    .history-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
       gap: 0.5rem;
     }
     .history-info { flex: 1; min-width: 0; }
@@ -387,6 +496,17 @@
       flex-wrap: wrap;
     }
     #releaseSearch { flex: 1; min-width: 180px; }
+    select, input[type="text"] {
+      background: var(--panel-bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 0.35rem 0.6rem;
+      border-radius: 5px;
+      font-family: inherit;
+      font-size: 0.8rem;
+      outline: none;
+    }
+    select:focus, input[type="text"]:focus { border-color: var(--border-focus); }
     .releases-scroll-container {
       max-height: 560px;
       overflow-y: auto;
@@ -400,13 +520,15 @@
       border: 1px solid var(--border);
       border-radius: 6px;
       padding: 0.65rem 0.85rem;
+      transition: border-color 0.12s ease;
+    }
+    .release-card:hover { border-color: #3f3f50; }
+    .release-main-row {
       display: flex;
       justify-content: space-between;
       align-items: center;
       gap: 0.75rem;
-      transition: border-color 0.12s ease;
     }
-    .release-card:hover { border-color: #3f3f50; }
     .release-info { flex: 1; min-width: 0; }
     .release-card-title {
       font-size: 0.85rem;
@@ -422,6 +544,13 @@
       gap: 0.6rem;
       flex-wrap: wrap;
     }
+    .release-tracks-container {
+      margin-top: 0.6rem;
+      padding-top: 0.5rem;
+      border-top: 1px dashed var(--border);
+      display: none;
+    }
+    .release-tracks-container.open { display: block; }
     .badge-status {
       padding: 0.1rem 0.4rem;
       border-radius: 4px;
@@ -490,7 +619,6 @@
       color: var(--accent);
       font-weight: bold;
       letter-spacing: 0.1em;
-      position: relative;
     }
     .preview-box {
       background: #121217;
@@ -508,32 +636,67 @@
       font-size: 0.8rem;
       color: var(--text-dim);
     }
+
+    /* Modal */
+    .modal-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(0,0,0,0.7);
+      backdrop-filter: blur(2px);
+      z-index: 1000;
+      align-items: center;
+      justify-content: center;
+      padding: 1rem;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal-card {
+      background: var(--card-bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      max-width: 520px;
+      width: 100%;
+      padding: 1.25rem;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+    }
   </style>
 </head>
 <body>
   <div class="app-header">
     <div class="app-title">TORRENT RADIO // P2P AUDIO</div>
-    <div class="nav-tabs">
-      <button type="button" class="nav-tab active" data-tab="tabPlayer">📻 Player</button>
-      <button type="button" class="nav-tab" data-tab="tabHistory">📜 History <span class="tab-badge" id="historyCountBadge">0</span></button>
-      <button type="button" class="nav-tab" data-tab="tabReleases">🗄️ Releases <span class="tab-badge" id="releasesCountBadge">2.4k</span></button>
-      <button type="button" class="nav-tab" data-tab="tabConstructor">🧩 Constructor</button>
+    <div class="header-right">
+      <!-- In-Browser P2P vs Server Stream Mode -->
+      <div class="engine-toggle" title="Select where torrents are downloaded">
+        <button type="button" class="engine-mode-btn active" id="modeServerStream">🖥️ Server Stream</button>
+        <button type="button" class="engine-mode-btn" id="modeBrowserP2P">🌐 In-Browser P2P</button>
+      </div>
+      <button type="button" class="small" id="privacyInfoBtn" title="How to avoid leaking server IP">ℹ️ P2P Privacy</button>
     </div>
   </div>
 
-  <!-- Hidden native audio element -->
+  <div class="nav-tabs">
+    <button type="button" class="nav-tab active" data-tab="tabPlayer">📻 Player</button>
+    <button type="button" class="nav-tab" data-tab="tabHistory">📜 History <span class="tab-badge" id="historyCountBadge">0</span></button>
+    <button type="button" class="nav-tab" data-tab="tabReleases">🗄️ Releases <span class="tab-badge" id="releasesCountBadge">2.4k</span></button>
+    <button type="button" class="nav-tab" data-tab="tabConstructor">🧩 Constructor</button>
+  </div>
+
+  <!-- Audio Element -->
   <audio id="audioElement" preload="auto"></audio>
 
   <!-- TAB 1: PLAYER -->
   <div id="tabPlayer" class="tab-content active">
     <div class="card">
-      <div class="player-header">
-        <div class="release-tagline">
-          <span class="pin-badge" id="playerPinBadge">📌 PINNED RELEASE</span>
-          <span id="activeFilterBadge" style="font-size: 0.72rem; color: var(--text-dim);">Filter: All</span>
-        </div>
-        <div id="trackTitle">Connecting to BitTorrent swarm...</div>
-        <div id="trackFilename">—</div>
+      <div class="release-tagline">
+        <span class="pin-badge" id="playerPinBadge">📌 PINNED RELEASE</span>
+        <span id="activeEngineBadge" style="font-size: 0.72rem; color: #38bdf8; background: #082f49; padding: 0.1rem 0.4rem; border-radius: 4px;">Server Stream Mode</span>
+        <span id="activeFilterBadge" style="font-size: 0.72rem; color: var(--text-dim);">Filter: All</span>
+      </div>
+
+      <div id="trackTitle">Connecting to BitTorrent swarm...</div>
+      <div id="trackFilename">—</div>
+
+      <div class="player-actions-row">
         <div class="track-meta-row">
           <span>Genre: <strong id="trackGenre">—</strong></span>
           <span>Years: <strong id="trackYear">—</strong></span>
@@ -541,12 +704,32 @@
           <span>Speed: <strong id="speed">0 KB/s</strong></span>
           <span>Prefetch: <strong id="prefetchStatus">Buffering...</strong></span>
         </div>
+        <button type="button" class="small" id="toggleCurrentTracksBtn">📂 Browse Release Tracks</button>
       </div>
 
-      <!-- Waveform / Soundcloud buffer bar -->
+      <!-- Current Release Tracks Accordion -->
+      <div class="tracklist-drawer" id="currentReleaseDrawer" style="display: none;">
+        <div class="drawer-header">
+          <span>All Audio Tracks in Current Release</span>
+          <button type="button" class="small" id="closeCurrentDrawerBtn">✕ Close</button>
+        </div>
+        <div class="tracklist-items" id="currentTracksList">
+          <div class="scroll-loader">Loading release tracklist...</div>
+        </div>
+      </div>
+
+      <!-- SoundCloud Dual-Layer Waveform Bar Chart -->
       <div class="waveform-container" id="waveformContainer" title="Click to seek">
-        <div class="waveform-bars" id="waveformBars">
-          <!-- 50 vertical bars dynamically updated -->
+        <div class="waveform-bars-wrap">
+          <!-- Layer 1: Base & Buffered -->
+          <div class="waveform-layer base" id="waveformBaseLayer"></div>
+          <!-- Layer 2: Played (Smooth horizontal sweep) -->
+          <div class="waveform-layer progress" id="waveformProgressLayer"></div>
+          <!-- Scrubber Playhead Line -->
+          <div class="waveform-playhead" id="waveformPlayhead"></div>
+          <!-- Hover Scrubber Line & Time Badge -->
+          <div class="waveform-hover-line" id="waveformHoverLine"></div>
+          <div class="waveform-hover-badge" id="waveformHoverBadge">00:00</div>
         </div>
         <div class="waveform-time">
           <span id="timeCurrent">00:00</span>
@@ -580,19 +763,7 @@
       <div class="diagnostics-bar">
         <span><i class="status-dot" id="swarmDot"></i> <span id="swarmStatusText">Swarm connected</span></span>
         <span>Track Buffer: <strong id="progressText">0%</strong></span>
-        <span>BitTorrent Chunk Store: <strong id="storeText">In-Memory RAM</strong></span>
-      </div>
-
-      <!-- Inline Year Range Filter Strip -->
-      <div class="player-filter-strip">
-        <span>Filter Year Range:</span>
-        <div class="filter-inline-controls">
-          <select id="quickYearFrom"><option value="">From (Any)</option></select>
-          <span>to</span>
-          <select id="quickYearTo"><option value="">To (Any)</option></select>
-          <button type="button" id="quickApplyYearBtn" class="small">Apply</button>
-          <button type="button" id="quickClearYearBtn" class="small">Reset</button>
-        </div>
+        <span>Storage: <strong id="storeText">In-Memory RAM</strong></span>
       </div>
     </div>
   </div>
@@ -658,7 +829,7 @@
       </div>
 
       <div class="constructor-groups" id="constructorGroupsContainer">
-        <!-- Group cards populated dynamically -->
+        <!-- Group cards -->
       </div>
 
       <div class="preview-box">
@@ -673,9 +844,33 @@
     </div>
   </div>
 
+  <!-- Privacy Info Modal -->
+  <div class="modal-backdrop" id="privacyModal">
+    <div class="modal-card">
+      <h3 style="margin-top: 0; font-size: 1rem; color: #38bdf8;">BitTorrent Privacy & P2P Engine Modes</h3>
+      <div style="font-size: 0.82rem; color: var(--text-muted); line-height: 1.5;">
+        <p><strong>1. Server Stream Mode (Default):</strong><br />
+        The server runs WebTorrent in Node.js, connects to DHT and BitTorrent TCP/uTP peers (like qBittorrent, RuTracker seeders), and streams audio to your browser over HTTP.<br />
+        <em>To hide your server IP from swarms:</em> Configure a SOCKS5 proxy or VPN tunnel on the server (e.g. WireGuard, Mullvad, or Gluetun container).
+        </p>
+
+        <p><strong>2. In-Browser P2P Mode:</strong><br />
+        The browser runs WebTorrent directly inside the webpage. The server only provides magnet links on-demand and <strong>never connects to BitTorrent swarms</strong>, so the server IP is 100% hidden.<br />
+        <em>Note on Browser P2P:</em> Browsers cannot open raw TCP sockets; WebTorrent in-browser communicates via WebRTC with hybrid peers and WebRTC trackers (openwebtorrent.com, btorrent.xyz).
+        </p>
+      </div>
+      <div style="text-align: right; margin-top: 1rem;">
+        <button type="button" id="closePrivacyModalBtn" class="primary small">Got it</button>
+      </div>
+    </div>
+  </div>
+
   <script>
-    // State
+    // App State
     const state = {
+      engineMode: 'server', // 'server' | 'browser'
+      browserClient: null,
+      browserTorrent: null,
       currentSlot: null,
       isPlaying: false,
       isPinned: false,
@@ -686,7 +881,6 @@
         conjunction: 'AND',
         groups: []
       },
-      // Releases pagination
       releases: {
         page: 1,
         limit: 30,
@@ -718,46 +912,241 @@
     const speedEl = document.getElementById('speed');
     const prefetchEl = document.getElementById('prefetchStatus');
     const playerPinBadge = document.getElementById('playerPinBadge');
+    const activeEngineBadge = document.getElementById('activeEngineBadge');
     const activeFilterBadge = document.getElementById('activeFilterBadge');
     const swarmDot = document.getElementById('swarmDot');
     const swarmStatusText = document.getElementById('swarmStatusText');
     const progressText = document.getElementById('progressText');
 
-    const waveformBars = document.getElementById('waveformBars');
+    const modeServerStream = document.getElementById('modeServerStream');
+    const modeBrowserP2P = document.getElementById('modeBrowserP2P');
+    const privacyInfoBtn = document.getElementById('privacyInfoBtn');
+    const privacyModal = document.getElementById('privacyModal');
+    const closePrivacyModalBtn = document.getElementById('closePrivacyModalBtn');
+
+    const toggleCurrentTracksBtn = document.getElementById('toggleCurrentTracksBtn');
+    const currentReleaseDrawer = document.getElementById('currentReleaseDrawer');
+    const closeCurrentDrawerBtn = document.getElementById('closeCurrentDrawerBtn');
+    const currentTracksList = document.getElementById('currentTracksList');
+
+    // SoundCloud Dual-Layer Waveform
+    const BAR_COUNT = 54;
     const waveformContainer = document.getElementById('waveformContainer');
+    const waveformBaseLayer = document.getElementById('waveformBaseLayer');
+    const waveformProgressLayer = document.getElementById('waveformProgressLayer');
+    const waveformPlayhead = document.getElementById('waveformPlayhead');
+    const waveformHoverLine = document.getElementById('waveformHoverLine');
+    const waveformHoverBadge = document.getElementById('waveformHoverBadge');
     const timeCurrent = document.getElementById('timeCurrent');
     const timeDuration = document.getElementById('timeDuration');
     const bufferInfo = document.getElementById('bufferInfo');
 
-    const quickYearFrom = document.getElementById('quickYearFrom');
-    const quickYearTo = document.getElementById('quickYearTo');
-    const quickApplyYearBtn = document.getElementById('quickApplyYearBtn');
-    const quickClearYearBtn = document.getElementById('quickClearYearBtn');
-
-    // Create 50 waveform bars
-    const BAR_COUNT = 50;
-    const barElements = [];
-    const barHeights = [];
+    const baseBars = [];
     for (let i = 0; i < BAR_COUNT; i++) {
-      const bar = document.createElement('div');
-      bar.className = 'waveform-bar';
-      // Pseudo-random aesthetic waveform heights
-      const h = Math.floor(18 + 28 * Math.abs(Math.sin((i / BAR_COUNT) * Math.PI * 3 + Math.sin(i * 0.7))));
-      barHeights.push(h);
-      bar.style.height = `${h}px`;
-      waveformBars.appendChild(bar);
-      barElements.push(bar);
+      const h = Math.floor(16 + 32 * Math.abs(Math.sin((i / BAR_COUNT) * Math.PI * 3.2 + Math.sin(i * 0.75))));
+
+      const barBase = document.createElement('div');
+      barBase.className = 'waveform-bar';
+      barBase.style.height = `${h}px`;
+      waveformBaseLayer.appendChild(barBase);
+      baseBars.push(barBase);
+
+      const barProg = document.createElement('div');
+      barProg.className = 'waveform-bar';
+      barProg.style.height = `${h}px`;
+      waveformProgressLayer.appendChild(barProg);
     }
 
-    // Audio Playback & Waveform Seeking
-    function formatTime(seconds) {
-      if (!seconds || isNaN(seconds) || seconds < 0) return '00:00';
-      const m = Math.floor(seconds / 60);
-      const s = Math.floor(seconds % 60);
+    function formatTime(sec) {
+      if (!sec || isNaN(sec) || sec < 0) return '00:00';
+      const m = Math.floor(sec / 60);
+      const s = Math.floor(sec % 60);
       return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
     }
 
+    // Waveform Update
+    function updateWaveform() {
+      const cur = audio.currentTime || 0;
+      const dur = audio.duration;
+      timeCurrent.textContent = formatTime(cur);
+      timeDuration.textContent = (dur && isFinite(dur)) ? formatTime(dur) : '--:--';
+
+      const playedPct = (dur && isFinite(dur) && dur > 0) ? Math.min(100, (cur / dur) * 100) : 0;
+      waveformContainer.style.setProperty('--play-pct', `${playedPct}%`);
+
+      // Buffer fraction
+      let maxBuffered = 0;
+      if (audio.buffered.length > 0) {
+        for (let i = 0; i < audio.buffered.length; i++) {
+          if (audio.buffered.start(i) <= cur) {
+            maxBuffered = Math.max(maxBuffered, audio.buffered.end(i));
+          }
+        }
+      }
+      const buffFrac = (dur && isFinite(dur) && dur > 0)
+        ? Math.min(1, maxBuffered / dur)
+        : (state.currentSlot?.progress || 0) / 100;
+
+      bufferInfo.textContent = `Buffered: ${Math.round(buffFrac * 100)}%`;
+
+      for (let i = 0; i < BAR_COUNT; i++) {
+        const frac = i / BAR_COUNT;
+        baseBars[i].className = frac <= buffFrac ? 'waveform-bar buffered' : 'waveform-bar';
+      }
+    }
+
+    waveformContainer.addEventListener('mousemove', (e) => {
+      const rect = waveformContainer.getBoundingClientRect();
+      const clickX = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+      const frac = clickX / rect.width;
+      waveformHoverLine.style.left = `${clickX}px`;
+      waveformHoverBadge.style.left = `${clickX}px`;
+
+      const dur = audio.duration;
+      if (dur && isFinite(dur)) {
+        waveformHoverBadge.textContent = formatTime(frac * dur);
+      } else {
+        waveformHoverBadge.textContent = `${Math.round(frac * 100)}%`;
+      }
+    });
+
+    waveformContainer.addEventListener('click', (e) => {
+      const rect = waveformContainer.getBoundingClientRect();
+      const clickX = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+      const frac = clickX / rect.width;
+      if (audio.duration && isFinite(audio.duration)) {
+        audio.currentTime = frac * audio.duration;
+      }
+    });
+
+    audio.addEventListener('timeupdate', updateWaveform);
+    audio.addEventListener('progress', updateWaveform);
+    audio.addEventListener('ended', () => skipTrack(false));
+
+    volumeSlider.addEventListener('input', () => {
+      audio.volume = parseFloat(volumeSlider.value);
+    });
+
+    // P2P Engine Mode Switching
+    function setEngineMode(mode) {
+      state.engineMode = mode;
+      modeServerStream.classList.toggle('active', mode === 'server');
+      modeBrowserP2P.classList.toggle('active', mode === 'browser');
+      activeEngineBadge.textContent = mode === 'server' ? 'Server Stream Mode' : 'In-Browser P2P Mode';
+
+      if (mode === 'browser') {
+        if (!window.WebTorrent) {
+          alert('WebTorrent browser library is still loading. Please try again in a moment.');
+          return setEngineMode('server');
+        }
+        if (!state.browserClient) {
+          state.browserClient = new window.WebTorrent();
+        }
+        playNextBrowserTrack();
+      } else {
+        if (state.browserTorrent) {
+          try { state.browserTorrent.destroy(); } catch {}
+          state.browserTorrent = null;
+        }
+        reloadStream();
+      }
+    }
+
+    modeServerStream.addEventListener('click', () => setEngineMode('server'));
+    modeBrowserP2P.addEventListener('click', () => setEngineMode('browser'));
+
+    privacyInfoBtn.addEventListener('click', () => privacyModal.classList.add('open'));
+    closePrivacyModalBtn.addEventListener('click', () => privacyModal.classList.remove('open'));
+    privacyModal.addEventListener('click', (e) => {
+      if (e.target === privacyModal) privacyModal.classList.remove('open');
+    });
+
+    // In-Browser P2P Streaming
+    async function playNextBrowserTrack(targetMagnet = null, targetFilename = null) {
+      if (state.engineMode !== 'browser') return;
+      trackTitle.textContent = 'In-Browser WebTorrent: Fetching on-demand magnet...';
+      trackFilename.textContent = 'Connecting via WebRTC...';
+
+      try {
+        let releaseData = null;
+        if (targetMagnet) {
+          releaseData = { magnet: targetMagnet, filename: targetFilename };
+        } else {
+          const res = await fetch('/api/next-magnet');
+          if (!res.ok) throw new Error('Failed to obtain release magnet');
+          releaseData = await res.json();
+        }
+
+        if (state.browserTorrent) {
+          try { state.browserTorrent.destroy(); } catch {}
+        }
+
+        // Add WebRTC trackers to assist browser discovery
+        const extraTrackers = [
+          'wss://tracker.openwebtorrent.com',
+          'wss://tracker.btorrent.xyz',
+          'wss://tracker.fastcast.cc'
+        ];
+        let magnetWithWebRTC = releaseData.magnet;
+        for (const tr of extraTrackers) {
+          if (!magnetWithWebRTC.includes(encodeURIComponent(tr))) {
+            magnetWithWebRTC += `&tr=${encodeURIComponent(tr)}`;
+          }
+        }
+
+        trackTitle.textContent = releaseData.title || 'In-Browser Torrent Release';
+        swarmStatusText.textContent = 'Browser WebRTC discovery...';
+        swarmDot.className = 'status-dot buffering';
+
+        state.browserClient.add(magnetWithWebRTC, { deselect: true }, (torrent) => {
+          state.browserTorrent = torrent;
+          peersEl.textContent = torrent.numPeers;
+          speedEl.textContent = `${(torrent.downloadSpeed / 1024).toFixed(1)} KB/s`;
+
+          torrent.on('wire', () => {
+            peersEl.textContent = torrent.numPeers;
+            swarmDot.className = 'status-dot';
+            swarmStatusText.textContent = `${torrent.numPeers} WebRTC peer${torrent.numPeers === 1 ? '' : 's'}`;
+          });
+
+          torrent.on('download', () => {
+            speedEl.textContent = `${(torrent.downloadSpeed / 1024).toFixed(1)} KB/s`;
+            progressText.textContent = `${Math.round(torrent.progress * 100)}%`;
+          });
+
+          const audioExts = ['.mp3', '.m4a', '.flac', '.ogg', '.wav'];
+          const candidates = torrent.files.filter((f) => {
+            const ext = f.name.slice(f.name.lastIndexOf('.')).toLowerCase();
+            return audioExts.includes(ext) && f.length > 0;
+          });
+
+          if (candidates.length === 0) {
+            trackTitle.textContent = 'No playable audio in browser torrent, skipping...';
+            return setTimeout(playNextBrowserTrack, 2000);
+          }
+
+          let file = candidates[0];
+          if (targetFilename) {
+            file = candidates.find(f => f.name === targetFilename) || file;
+          }
+
+          trackFilename.textContent = file.name;
+          file.renderTo(audio, (err) => {
+            if (err) console.error('Browser render error', err);
+            audio.play().catch(() => {});
+          });
+        });
+      } catch (err) {
+        console.error('In-browser torrent error', err);
+        trackTitle.textContent = 'In-Browser torrent error: ' + err.message;
+      }
+    }
+
     function reloadStream() {
+      if (state.engineMode === 'browser') {
+        playNextBrowserTrack();
+        return;
+      }
       audio.src = `/api/stream?t=${Date.now()}`;
       audio.play().then(() => {
         state.isPlaying = true;
@@ -789,56 +1178,6 @@
       state.isPlaying = false;
       playBtn.textContent = '▶ Play';
     });
-    audio.addEventListener('timeupdate', updateWaveform);
-    audio.addEventListener('progress', updateWaveform);
-    audio.addEventListener('ended', () => skipTrack(false));
-
-    function updateWaveform() {
-      const dur = audio.duration;
-      const cur = audio.currentTime;
-
-      timeCurrent.textContent = formatTime(cur);
-      timeDuration.textContent = dur && isFinite(dur) ? formatTime(dur) : '--:--';
-
-      const playedFrac = (dur && isFinite(dur)) ? cur / dur : 0;
-
-      // Buffered ranges
-      let maxBuffered = 0;
-      if (audio.buffered.length > 0) {
-        for (let i = 0; i < audio.buffered.length; i++) {
-          if (audio.buffered.start(i) <= cur) {
-            maxBuffered = Math.max(maxBuffered, audio.buffered.end(i));
-          }
-        }
-      }
-      const buffFrac = (dur && isFinite(dur)) ? maxBuffered / dur : (state.currentSlot?.progress || 0) / 100;
-      bufferInfo.textContent = `Buffered: ${Math.round(buffFrac * 100)}%`;
-
-      for (let i = 0; i < BAR_COUNT; i++) {
-        const frac = i / BAR_COUNT;
-        const el = barElements[i];
-        if (frac <= playedFrac) {
-          el.className = 'waveform-bar played';
-        } else if (frac <= buffFrac) {
-          el.className = 'waveform-bar buffered';
-        } else {
-          el.className = 'waveform-bar';
-        }
-      }
-    }
-
-    waveformContainer.addEventListener('click', (e) => {
-      const rect = waveformContainer.getBoundingClientRect();
-      const clickX = e.clientX - rect.left;
-      const frac = Math.max(0, Math.min(1, clickX / rect.width));
-      if (audio.duration && isFinite(audio.duration)) {
-        audio.currentTime = frac * audio.duration;
-      }
-    });
-
-    volumeSlider.addEventListener('input', () => {
-      audio.volume = parseFloat(volumeSlider.value);
-    });
 
     // Navigation Tabs
     document.querySelectorAll('.nav-tab').forEach((tab) => {
@@ -856,6 +1195,9 @@
 
     // Controls
     async function skipTrack(ban = false) {
+      if (state.engineMode === 'browser') {
+        return playNextBrowserTrack();
+      }
       skipBtn.disabled = true;
       banBtn.disabled = true;
       trackTitle.textContent = ban ? 'Banning & skipping release...' : 'Skipping to next release...';
@@ -949,6 +1291,60 @@
       }
     });
 
+    // Browse Current Release Drawer
+    toggleCurrentTracksBtn.addEventListener('click', async () => {
+      if (currentReleaseDrawer.style.display === 'block') {
+        currentReleaseDrawer.style.display = 'none';
+        return;
+      }
+      currentReleaseDrawer.style.display = 'block';
+      currentTracksList.innerHTML = '<div class="scroll-loader">Loading tracklist...</div>';
+      try {
+        const res = await fetch('/api/current/files');
+        const data = await res.json();
+        const files = data.files || [];
+
+        if (files.length === 0) {
+          currentTracksList.innerHTML = '<div class="scroll-loader">No tracks found or metadata still buffering</div>';
+          return;
+        }
+
+        currentTracksList.innerHTML = '';
+        files.forEach((f, idx) => {
+          const row = document.createElement('div');
+          row.className = `track-row ${f.isPlaying ? 'playing' : ''}`;
+          const mb = (f.length / (1024 * 1024)).toFixed(1);
+
+          row.innerHTML = `
+            <div class="track-row-name">
+              <strong>${idx + 1}.</strong> ${f.name}
+              ${f.isPlaying ? '<span style="color: #38bdf8; font-weight: bold; margin-left: 0.4rem;">[Playing]</span>' : ''}
+            </div>
+            <div style="display: flex; gap: 0.35rem; align-items: center; flex-shrink: 0;">
+              <span style="color: var(--text-dim); font-size: 0.72rem;">${mb} MB</span>
+              ${!f.isPlaying ? '<button type="button" class="small primary btn-play-file">▶ Play</button>' : ''}
+            </div>
+          `;
+
+          const playFileBtn = row.querySelector('.btn-play-file');
+          if (playFileBtn) {
+            playFileBtn.addEventListener('click', () => {
+              playFromHistory(state.currentSlot.dbId, f.name, true);
+              currentReleaseDrawer.style.display = 'none';
+            });
+          }
+          currentTracksList.appendChild(row);
+        });
+      } catch (e) {
+        console.error('Current files error', e);
+        currentTracksList.innerHTML = '<div class="scroll-loader">Failed to load tracks</div>';
+      }
+    });
+
+    closeCurrentDrawerBtn.addEventListener('click', () => {
+      currentReleaseDrawer.style.display = 'none';
+    });
+
     function applyStatus(data) {
       state.currentSlot = data;
       trackTitle.textContent = data.title || 'Unknown Release';
@@ -977,12 +1373,14 @@
       favSongBtn.textContent = data.isTrackFavorite ? '♥ Song' : '♡ Song';
 
       // Swarm status
-      if (data.peers > 0) {
-        swarmDot.className = 'status-dot';
-        swarmStatusText.textContent = `${data.peers} peer${data.peers === 1 ? '' : 's'} connected`;
-      } else {
-        swarmDot.className = 'status-dot buffering';
-        swarmStatusText.textContent = 'Finding peers in DHT...';
+      if (state.engineMode === 'server') {
+        if (data.peers > 0) {
+          swarmDot.className = 'status-dot';
+          swarmStatusText.textContent = `${data.peers} peer${data.peers === 1 ? '' : 's'} connected`;
+        } else {
+          swarmDot.className = 'status-dot buffering';
+          swarmStatusText.textContent = 'Finding peers in DHT...';
+        }
       }
 
       // Filter summary badge
@@ -1000,6 +1398,7 @@
     }
 
     async function pollStatus() {
+      if (state.engineMode === 'browser') return;
       try {
         const res = await fetch('/api/status');
         const data = await res.json();
@@ -1032,14 +1431,18 @@
           const timeAgo = formatTimeAgo(item.played_at);
 
           div.innerHTML = `
-            <div class="history-info">
-              <div class="history-title" title="${item.title}">${item.title}</div>
-              <div class="history-sub">${item.filename} • ${item.genre || 'Various'} • ${yr} • ${timeAgo}</div>
+            <div class="history-row">
+              <div class="history-info">
+                <div class="history-title" title="${item.title}">${item.title}</div>
+                <div class="history-sub">${item.filename} • ${item.genre || 'Various'} • ${yr} • ${timeAgo}</div>
+              </div>
+              <div class="history-actions">
+                <button type="button" class="small primary btn-history-play" title="Play this track">▶ Play</button>
+                <button type="button" class="small btn-history-pin" title="Pin this release">📌 Pin</button>
+                <button type="button" class="small btn-history-goto" title="View in Releases Manager">🗄️ Go To Release</button>
+              </div>
             </div>
-            <div class="history-actions">
-              <button type="button" class="small primary btn-history-play" title="Play this track">▶ Play</button>
-              <button type="button" class="small btn-history-pin" title="Pin this release">📌 Pin</button>
-            </div>
+            <div class="release-tracks-container" id="historyTracks_${item.id}"></div>
           `;
 
           div.querySelector('.btn-history-play').addEventListener('click', () => {
@@ -1047,6 +1450,9 @@
           });
           div.querySelector('.btn-history-pin').addEventListener('click', () => {
             playFromHistory(item.torrent_id, item.filename, true);
+          });
+          div.querySelector('.btn-history-goto').addEventListener('click', () => {
+            goToReleaseInManager(item.torrent_id, item.title);
           });
 
           container.appendChild(div);
@@ -1063,7 +1469,14 @@
       document.querySelector('[data-tab="tabPlayer"]').classList.add('active');
       document.getElementById('tabPlayer').classList.add('active');
 
-      trackTitle.textContent = 'Switching to track from history...';
+      if (state.engineMode === 'browser') {
+        const res = await fetch(`/api/releases/${torrentId}/magnet`);
+        const d = await res.json();
+        playNextBrowserTrack(d.magnet, filename);
+        return;
+      }
+
+      trackTitle.textContent = 'Switching to track...';
       try {
         const res = await fetch('/api/history/play', {
           method: 'POST',
@@ -1078,6 +1491,16 @@
       }
     }
 
+    function goToReleaseInManager(torrentId, title) {
+      document.querySelectorAll('.nav-tab').forEach((t) => t.classList.remove('active'));
+      document.querySelectorAll('.tab-content').forEach((c) => c.classList.remove('active'));
+      document.querySelector('[data-tab="tabReleases"]').classList.add('active');
+      document.getElementById('tabReleases').classList.add('active');
+
+      releaseSearch.value = title.slice(0, 25);
+      loadReleases(true);
+    }
+
     function formatTimeAgo(ts) {
       const diffSec = Math.floor((Date.now() - ts) / 1000);
       if (diffSec < 60) return 'Just now';
@@ -1090,7 +1513,7 @@
 
     document.getElementById('refreshHistoryBtn').addEventListener('click', loadHistory);
 
-    // Releases Manager Logic (Infinite Scroll)
+    // Releases Manager (Infinite Scroll & Track Inspection)
     const releasesList = document.getElementById('releasesList');
     const releasesLoader = document.getElementById('releasesLoader');
     const releaseSearch = document.getElementById('releaseSearch');
@@ -1159,22 +1582,26 @@
       const statusClass = r.status === 'active' ? 'active' : r.status === 'banned' ? 'banned' : 'dead';
 
       card.innerHTML = `
-        <div class="release-info">
-          <div class="release-card-title">${r.title}</div>
-          <div class="release-card-meta">
-            <span class="badge-status ${statusClass}">${r.status}</span>
-            <span>Years: <strong>${yr}</strong></span>
-            <span>Genre: ${r.genre || '—'}</span>
+        <div class="release-main-row">
+          <div class="release-info">
+            <div class="release-card-title">${r.title}</div>
+            <div class="release-card-meta">
+              <span class="badge-status ${statusClass}">${r.status}</span>
+              <span>Years: <strong>${yr}</strong></span>
+              <span>Genre: ${r.genre || '—'}</span>
+            </div>
+          </div>
+          <div class="history-actions">
+            <button type="button" class="small primary btn-rel-play" title="Play release">▶ Play</button>
+            <button type="button" class="small btn-rel-tracks" title="View individual songs">📂 Tracks</button>
+            <button type="button" class="small btn-rel-pin" title="Pin release">📌 Pin</button>
+            <button type="button" class="small btn-rel-fav ${r.is_favorite ? 'active' : ''}">${r.is_favorite ? '♥' : '♡'}</button>
+            ${r.status === 'banned' ? '<button type="button" class="small btn-rel-unban">Unban</button>' : ''}
+            ${r.status === 'dead' ? '<button type="button" class="small btn-rel-revive">Revive</button>' : ''}
+            ${r.status === 'active' ? '<button type="button" class="small ban btn-rel-ban">Ban</button>' : ''}
           </div>
         </div>
-        <div class="history-actions">
-          <button type="button" class="small primary btn-rel-play" title="Play track from this release">▶ Play</button>
-          <button type="button" class="small btn-rel-pin" title="Pin release">📌 Pin</button>
-          <button type="button" class="small btn-rel-fav ${r.is_favorite ? 'active' : ''}">${r.is_favorite ? '♥' : '♡'}</button>
-          ${r.status === 'banned' ? '<button type="button" class="small btn-rel-unban">Unban</button>' : ''}
-          ${r.status === 'dead' ? '<button type="button" class="small btn-rel-revive">Revive</button>' : ''}
-          ${r.status === 'active' ? '<button type="button" class="small ban btn-rel-ban">Ban</button>' : ''}
-        </div>
+        <div class="release-tracks-container" id="tracks_container_${r.id}"></div>
       `;
 
       card.querySelector('.btn-rel-play').addEventListener('click', () => {
@@ -1189,6 +1616,65 @@
         e.target.classList.toggle('active', d.isFavorite === 1);
         e.target.textContent = d.isFavorite === 1 ? '♥' : '♡';
         loadReleaseCounts();
+      });
+
+      // Expandable individual tracks list
+      const tracksContainer = card.querySelector(`#tracks_container_${r.id}`);
+      const tracksBtn = card.querySelector('.btn-rel-tracks');
+
+      tracksBtn.addEventListener('click', async () => {
+        if (tracksContainer.classList.contains('open')) {
+          tracksContainer.classList.remove('open');
+          tracksBtn.textContent = '📂 Tracks';
+          return;
+        }
+
+        tracksContainer.classList.add('open');
+        tracksBtn.textContent = '▲ Hide';
+        tracksContainer.innerHTML = '<div class="scroll-loader">Loading tracklist...</div>';
+
+        try {
+          const res = await fetch(`/api/releases/${r.id}/files`);
+          const data = await res.json();
+          const files = data.files || [];
+
+          if (files.length === 0) {
+            tracksContainer.innerHTML = '<div class="scroll-loader">No audio files found or metadata offline</div>';
+            return;
+          }
+
+          tracksContainer.innerHTML = `
+            <div style="font-size: 0.75rem; font-weight: 600; margin-bottom: 0.4rem; color: #38bdf8;">
+              ${files.length} Audio Tracks:
+            </div>
+            <div style="display: flex; flex-direction: column; gap: 0.25rem;"></div>
+          `;
+          const listDiv = tracksContainer.querySelector('div:last-child');
+
+          files.forEach((f, idx) => {
+            const row = document.createElement('div');
+            row.className = 'track-row';
+            const mb = (f.length / (1024 * 1024)).toFixed(1);
+
+            row.innerHTML = `
+              <div class="track-row-name">
+                <strong>${idx + 1}.</strong> ${f.name}
+              </div>
+              <div style="display: flex; gap: 0.35rem; align-items: center; flex-shrink: 0;">
+                <span style="color: var(--text-dim); font-size: 0.72rem;">${mb} MB</span>
+                <button type="button" class="small primary btn-track-play">▶ Play Song</button>
+              </div>
+            `;
+
+            row.querySelector('.btn-track-play').addEventListener('click', () => {
+              playFromHistory(r.id, f.name, true);
+            });
+            listDiv.appendChild(row);
+          });
+        } catch (e) {
+          console.error('Fetch release files error', e);
+          tracksContainer.innerHTML = '<div class="scroll-loader">Failed to load tracks</div>';
+        }
       });
 
       const banBtnEl = card.querySelector('.btn-rel-ban');
@@ -1233,7 +1719,6 @@
       return card;
     }
 
-    // Status pills click
     document.querySelectorAll('.status-pill').forEach((pill) => {
       pill.addEventListener('click', () => {
         document.querySelectorAll('.status-pill').forEach((p) => p.classList.remove('active'));
@@ -1251,7 +1736,6 @@
 
     releaseSort.addEventListener('change', () => loadReleases(true));
 
-    // Infinite scroll detection
     releasesList.addEventListener('scroll', () => {
       if (state.releases.isLoading) return;
       if (state.releases.page >= state.releases.totalPages) return;
@@ -1387,7 +1871,6 @@
           constructorPreviewStr.textContent = str;
         }
 
-        // Fetch match count
         try {
           const res = await fetch('/api/filter/count', {
             method: 'POST',
@@ -1420,7 +1903,6 @@
           const data = await res.json();
           applyStatus(data);
           reloadStream();
-          // Switch back to player
           document.querySelector('[data-tab="tabPlayer"]').click();
         }
       } catch (e) {
@@ -1430,44 +1912,7 @@
       }
     });
 
-    // Quick Year Range in Player
-    quickApplyYearBtn.addEventListener('click', async () => {
-      const yearFrom = quickYearFrom.value ? parseInt(quickYearFrom.value, 10) : null;
-      const yearTo = quickYearTo.value ? parseInt(quickYearTo.value, 10) : null;
-      quickApplyYearBtn.disabled = true;
-
-      try {
-        const res = await fetch('/api/filter', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            genreConstructor: state.constructor,
-            yearFrom,
-            yearTo
-          })
-        });
-        if (!res.ok) {
-          const err = await res.json();
-          alert(err.error || 'No matching releases for this year range');
-        } else {
-          const data = await res.json();
-          applyStatus(data);
-          reloadStream();
-        }
-      } catch (e) {
-        console.error('Quick year filter error', e);
-      } finally {
-        quickApplyYearBtn.disabled = false;
-      }
-    });
-
-    quickClearYearBtn.addEventListener('click', async () => {
-      quickYearFrom.value = '';
-      quickYearTo.value = '';
-      quickApplyYearBtn.click();
-    });
-
-    // Initialize App
+    // App Initialization
     async function initApp() {
       try {
         const res = await fetch('/api/filters');
@@ -1475,22 +1920,6 @@
         state.availableGenres = data.genres || [];
         state.availableYears = data.years || [];
 
-        // Populate Years dropdowns
-        quickYearFrom.innerHTML = '<option value="">From (Any)</option>';
-        quickYearTo.innerHTML = '<option value="">To (Any)</option>';
-        for (const y of state.availableYears) {
-          const o1 = document.createElement('option');
-          o1.value = y;
-          o1.textContent = y;
-          quickYearFrom.appendChild(o1);
-
-          const o2 = document.createElement('option');
-          o2.value = y;
-          o2.textContent = y;
-          quickYearTo.appendChild(o2);
-        }
-
-        // Restore filter if present
         if (data.currentFilter?.genreConstructor?.groups?.length > 0) {
           state.constructor = data.currentFilter.genreConstructor;
           constructorConjunction.value = state.constructor.conjunction || 'AND';

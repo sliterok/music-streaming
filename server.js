@@ -79,7 +79,88 @@ app.get('/api/stream', (req, res) => {
 });
 
 app.get('/api/status', (req, res) => {
-  res.json(engine.getStatus());
+  const status = engine.getStatus();
+  const dbRow = status.dbId ? statements.getTorrentById.get(status.dbId) : null;
+  res.json({
+    ...status,
+    magnet: dbRow?.magnet || null
+  });
+});
+
+app.get('/api/current/files', (req, res) => {
+  try {
+    const slot = engine.currentSlot;
+    if (!slot?.dbId) return res.json({ id: null, title: null, files: [] });
+    const files = engine.getCurrentReleaseFiles();
+    res.json({
+      id: slot.dbId,
+      title: slot.title,
+      files
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/releases/:id/files', async (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const row = statements.getTorrentById.get(id);
+    if (!row) return res.status(404).json({ error: 'Release not found' });
+    const files = await engine.inspectTorrentFiles(id);
+    res.json({
+      id,
+      title: row.title,
+      magnet: row.magnet,
+      files
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/next-magnet', (req, res) => {
+  try {
+    const row = statements.pickRandomActive.get({
+      genreConstructor: engine.currentFilter.genreConstructor,
+      yearFrom: engine.currentFilter.yearFrom,
+      yearTo: engine.currentFilter.yearTo
+    });
+    if (!row) return res.status(404).json({ error: 'No matching releases found' });
+    let files = [];
+    if (row.file_list) {
+      try { files = JSON.parse(row.file_list); } catch {}
+    }
+    res.json({
+      id: row.id,
+      title: row.title,
+      magnet: row.magnet,
+      genre: row.genre,
+      year_start: row.year_start,
+      year_end: row.year_end,
+      files
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/releases/:id/magnet', (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const row = statements.getTorrentById.get(id);
+    if (!row) return res.status(404).json({ error: 'Release not found' });
+    res.json({
+      id: row.id,
+      title: row.title,
+      magnet: row.magnet,
+      genre: row.genre,
+      year_start: row.year_start,
+      year_end: row.year_end
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 app.get('/api/filters', (req, res) => {

@@ -67,6 +67,9 @@ if (!columns.includes('year_end')) {
 if (!columns.includes('is_favorite')) {
   db.exec('ALTER TABLE torrents ADD COLUMN is_favorite INTEGER DEFAULT 0');
 }
+if (!columns.includes('file_list')) {
+  db.exec('ALTER TABLE torrents ADD COLUMN file_list TEXT');
+}
 
 db.exec(`
   CREATE INDEX IF NOT EXISTS idx_status_year_start ON torrents(status, year_start);
@@ -324,6 +327,12 @@ export const statements = {
   },
   getTorrentById: db.prepare(`
     SELECT * FROM torrents WHERE id = ?
+  `),
+  updateFileList: db.prepare(`
+    UPDATE torrents SET file_list = ? WHERE id = ?
+  `),
+  getFileList: db.prepare(`
+    SELECT id, title, genre, year, year_start, year_end, file_list, magnet FROM torrents WHERE id = ?
   `),
   markPlayed: db.prepare(`
     UPDATE torrents SET last_played = ? WHERE id = ?

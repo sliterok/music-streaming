@@ -275,6 +275,103 @@ export class RadioEngine {
     }
   }
 
+  getCurrentReleaseFiles() {
+    if (!this.currentSlot?.dbId) return [];
+    if (this.currentSlot?.torrent?.files) {
+      return this.currentSlot.torrent.files
+        .filter((f) => {
+          const ext = path.extname(f.name).toLowerCase();
+          return AUDIO_EXTS.has(ext) && f.length > 0 && f.length <= MAX_FILE_BYTES;
+        })
+        .map((f) => ({
+          name: f.name,
+          path: f.path,
+          length: f.length,
+          isPlaying: f.name === this.currentSlot.filename
+        }));
+    }
+    const row = statements.getTorrentById.get(this.currentSlot.dbId);
+    if (row?.file_list) {
+      try {
+        return JSON.parse(row.file_list).map((f) => ({
+          ...f,
+          isPlaying: f.name === this.currentSlot.filename
+        }));
+      } catch {}
+    }
+    return [];
+  }
+
+  async inspectTorrentFiles(torrentId) {
+    const row = statements.getTorrentById.get(torrentId);
+    if (!row) throw new Error('Release not found');
+
+    if (row.file_list) {
+      try {
+        return JSON.parse(row.file_list);
+      } catch {}
+    }
+
+    if (this.currentSlot?.dbId === torrentId && this.currentSlot.torrent?.files) {
+      const list = this.currentSlot.torrent.files
+        .filter((f) => {
+          const ext = path.extname(f.name).toLowerCase();
+          return AUDIO_EXTS.has(ext) && f.length > 0 && f.length <= MAX_FILE_BYTES;
+        })
+        .map((f) => ({ name: f.name, path: f.path, length: f.length }));
+      if (list.length > 0) {
+        statements.updateFileList.run(JSON.stringify(list), torrentId);
+        return list;
+      }
+    }
+
+    // Fetch metadata on demand
+    return new Promise((resolve, reject) => {
+      let done = false;
+      const timer = setTimeout(() => {
+        if (done) return;
+        done = true;
+        if (!torrent.destroyed) torrent.destroy({ destroyStore: true });
+        reject(new Error('Timeout fetching release tracklist'));
+      }, 12_000);
+
+      const torrent = this.client.add(row.magnet, {
+        store: MemoryChunkStore,
+        deselect: true
+      });
+
+      torrent.once('ready', () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+
+        const audioFiles = torrent.files
+          .filter((f) => {
+            const ext = path.extname(f.name).toLowerCase();
+            return AUDIO_EXTS.has(ext) && f.length > 0 && f.length <= MAX_FILE_BYTES;
+          })
+          .map((f) => ({ name: f.name, path: f.path, length: f.length }));
+
+        // Destroy temporary torrent instance unless actively playing
+        if (this.currentSlot?.torrent !== torrent && this.nextSlot?.torrent !== torrent) {
+          torrent.destroy({ destroyStore: true });
+        }
+
+        if (audioFiles.length > 0) {
+          statements.updateFileList.run(JSON.stringify(audioFiles), torrentId);
+        }
+        resolve(audioFiles);
+      });
+
+      torrent.on('error', (err) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        reject(err);
+      });
+    });
+  }
+
   getStatus() {
     const slot = this.currentSlot;
     const isReleaseFav = slot?.dbId
@@ -455,6 +552,12 @@ export class RadioEngine {
         if (candidates.length === 0) {
           return failAndCleanup('No valid audio tracks under 500MB');
         }
+
+        // Cache file list in SQLite
+        try {
+          const audioList = candidates.map((f) => ({ name: f.name, path: f.path, length: f.length }));
+          statements.updateFileList.run(JSON.stringify(audioList), row.id);
+        } catch {}
 
         // Pick preferred or avoid already played
         if (options.preferredFilename) {
