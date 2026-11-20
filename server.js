@@ -1,11 +1,34 @@
 import express from 'express';
 import mime from 'mime-types';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RadioEngine } from './engine.js';
 import db, { statements, normalizeGenreQuery } from './db.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+// Load .env if present
+if (fs.existsSync('.env')) {
+  try {
+    const envContent = fs.readFileSync('.env', 'utf8');
+    for (const line of envContent.split('\n')) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const [key, ...rest] = trimmed.split('=');
+      if (key && rest.length > 0) {
+        process.env[key.trim()] = rest.join('=').trim().replace(/^["']|["']$/g, '');
+      }
+    }
+  } catch (err) {
+    console.warn('Could not read .env file:', err.message);
+  }
+}
+
+let GITHUB_CLIENT_ID = process.env.GITHUB_CLIENT_ID || '';
+let GITHUB_CLIENT_SECRET = process.env.GITHUB_CLIENT_SECRET || '';
+let APP_URL = process.env.APP_URL || '';
+
 const app = express();
 const engine = new RadioEngine();
 
@@ -13,10 +36,158 @@ app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 
 // Middleware: extract authenticated user (OAuth-ready, defaults to user 1)
+// Cookie helper
+function getCookie(req, name) {
+  const cookieHeader = req.headers.cookie;
+  if (!cookieHeader) return null;
+  const match = cookieHeader.match(new RegExp('(^|;\\s*)(' + name + ')=([^;]*)'));
+  return match ? decodeURIComponent(match[3]) : null;
+}
+
+// Global CORS & Auth Middleware
 app.use((req, res, next) => {
   const userIdHeader = req.headers['x-user-id'];
   req.userId = userIdHeader ? parseInt(userIdHeader, 10) || 1 : 1;
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Range, x-user-id');
+  res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Content-Length, Accept-Ranges');
+  if (req.method === 'OPTIONS') return res.sendStatus(200);
+
+  const headerUser = req.headers['x-user-id'];
+  const cookieUser = getCookie(req, 'radio_user_id');
+  const queryUser = req.query.user_id;
+  const rawId = headerUser || cookieUser || queryUser;
+  req.userId = rawId ? parseInt(rawId, 10) || 1 : 1;
   next();
+});
+
+// GITHUB OAUTH ROUTES
+// 1. Initiate OAuth
+app.get('/auth/github', (req, res) => {
+  if (!GITHUB_CLIENT_ID) {
+    return res.redirect('/?auth_modal=setup');
+  }
+  const state = Math.random().toString(36).substring(2);
+  const redirectUri = `${APP_URL}/auth`;
+  const authUrl = `https://github.com/login/oauth/authorize?client_id=${GITHUB_CLIENT_ID}&redirect_uri=${encodeURIComponent(redirectUri)}&scope=user:email&state=${state}`;
+  res.redirect(authUrl);
+});
+
+// 2. GitHub Callback at /auth (Exact requested redirect url)
+app.get('/auth', async (req, res) => {
+  const { code, error, error_description } = req.query;
+
+  if (error) {
+    return res.redirect(`/?auth_error=${encodeURIComponent(error_description || error)}`);
+  }
+
+  if (!code) {
+    return res.redirect('/?auth_error=missing_code');
+  }
+
+  try {
+    const redirectUri = `${APP_URL}/auth`;
+    const tokenRes = await fetch('https://github.com/login/oauth/access_token', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json'
+      },
+      body: JSON.stringify({
+        client_id: GITHUB_CLIENT_ID,
+        client_secret: GITHUB_CLIENT_SECRET,
+        code,
+        redirect_uri: redirectUri
+      })
+    });
+
+    const tokenData = await tokenRes.json();
+    if (tokenData.error) {
+      return res.redirect(`/?auth_error=${encodeURIComponent(tokenData.error_description || tokenData.error)}`);
+    }
+
+    const accessToken = tokenData.access_token;
+
+    // Fetch user profile from GitHub
+    const ghUserRes = await fetch('https://api.github.com/user', {
+      headers: {
+        'Authorization': `Bearer ${accessToken}`,
+        'User-Agent': 'TorrentRadio-App'
+      }
+    });
+    const ghUser = await ghUserRes.json();
+
+    let email = ghUser.email;
+    if (!email) {
+      try {
+        const emailRes = await fetch('https://api.github.com/user/emails', {
+          headers: {
+            'Authorization': `Bearer ${accessToken}`,
+            'User-Agent': 'TorrentRadio-App'
+          }
+        });
+        const emails = await emailRes.json();
+        if (Array.isArray(emails)) {
+          const primary = emails.find((e) => e.primary && e.verified) || emails[0];
+          if (primary) email = primary.email;
+        }
+      } catch {}
+    }
+    if (!email) email = `${ghUser.login}@users.noreply.github.com`;
+
+    const user = statements.findOrCreateGitHubUser({
+      githubId: String(ghUser.id),
+      email,
+      displayName: ghUser.name || ghUser.login,
+      avatarUrl: ghUser.avatar_url
+    });
+
+    res.setHeader('Set-Cookie', `radio_user_id=${user.id}; Path=/; Max-Age=2592000; SameSite=Lax`);
+    res.redirect(`/?login_success=1&user_id=${user.id}`);
+  } catch (err) {
+    console.error('[GitHub OAuth Error]', err);
+    res.redirect(`/?auth_error=${encodeURIComponent(err.message)}`);
+  }
+});
+
+// OAuth Config API
+app.get('/api/auth/config', (req, res) => {
+  res.json({
+    isConfigured: Boolean(GITHUB_CLIENT_ID && GITHUB_CLIENT_SECRET),
+    clientId: GITHUB_CLIENT_ID ? GITHUB_CLIENT_ID.slice(0, 8) + '...' : null,
+    redirectUri: `${APP_URL}/auth`
+  });
+});
+
+app.post('/api/auth/config', (req, res) => {
+  const { clientId, clientSecret } = req.body || {};
+  if (clientId) GITHUB_CLIENT_ID = clientId.trim();
+  if (clientSecret) GITHUB_CLIENT_SECRET = clientSecret.trim();
+
+  try {
+    fs.writeFileSync('.env', `GITHUB_CLIENT_ID=${GITHUB_CLIENT_ID}\nGITHUB_CLIENT_SECRET=${GITHUB_CLIENT_SECRET}\n`, 'utf8');
+  } catch {}
+
+  res.json({ success: true, isConfigured: Boolean(GITHUB_CLIENT_ID && GITHUB_CLIENT_SECRET) });
+});
+
+// Dev / Demo login for instant testing without setting GitHub app keys
+app.post('/api/auth/dev-login', (req, res) => {
+  const { username = 'octocat' } = req.body || {};
+  const user = statements.findOrCreateGitHubUser({
+    githubId: '583231',
+    email: `${username}@github.dev`,
+    displayName: username,
+    avatarUrl: 'https://avatars.githubusercontent.com/u/583231?v=4'
+  });
+  res.setHeader('Set-Cookie', `radio_user_id=${user.id}; Path=/; Max-Age=2592000; SameSite=Lax`);
+  res.json({ success: true, user });
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  res.setHeader('Set-Cookie', 'radio_user_id=1; Path=/; Max-Age=0; SameSite=Lax');
+  res.json({ success: true });
 });
 
 // Stream audio with HTTP Range support
@@ -149,14 +320,18 @@ app.post('/api/play', async (req, res) => {
 });
 
 // Current Release Tracks Inspection
+// Current Release Tracks Inspection (Includes Magnet)
 app.get('/api/current/files', (req, res) => {
   try {
     const slot = engine.currentSlot;
     if (!slot?.dbId) return res.json({ id: null, title: null, files: [] });
+    if (!slot?.dbId) return res.json({ id: null, title: null, magnet: null, files: [] });
     const files = engine.getCurrentReleaseFiles();
+    const row = statements.getTorrentById.get(slot.dbId);
     res.json({
       id: slot.dbId,
       title: slot.title,
+      magnet: row?.magnet || null,
       files
     });
   } catch (err) {

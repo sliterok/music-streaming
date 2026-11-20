@@ -432,7 +432,7 @@ export const statements = {
   getPlayHistory(limit = 60) {
     return db
       .prepare(
-        `SELECT h.*, t.is_favorite AS is_release_favorite,
+        `SELECT h.*, t.magnet, t.is_favorite AS is_release_favorite,
                 EXISTS(SELECT 1 FROM favorites f WHERE f.type = 'track' AND f.filename = h.filename AND f.title = h.title) AS is_track_favorite
          FROM play_history h
          LEFT JOIN torrents t ON t.id = h.torrent_id
@@ -537,7 +537,9 @@ export const statements = {
       VALUES (@email, @display_name, @oauth_provider, @oauth_id, @avatar_url, @created_at)
       ON CONFLICT(email) DO UPDATE SET
         display_name = COALESCE(excluded.display_name, users.display_name),
-        avatar_url = COALESCE(excluded.avatar_url, users.avatar_url)
+        avatar_url = COALESCE(excluded.avatar_url, users.avatar_url),
+        oauth_provider = excluded.oauth_provider,
+        oauth_id = COALESCE(excluded.oauth_id, users.oauth_id)
     `).run({
       email,
       display_name: display_name || email.split('@')[0],
@@ -547,6 +549,23 @@ export const statements = {
       created_at: Date.now()
     });
     return db.prepare('SELECT * FROM users WHERE email = ?').get(email);
+  },
+  findOrCreateGitHubUser({ githubId, email, displayName, avatarUrl }) {
+    let user = null;
+    if (githubId) {
+      user = db.prepare("SELECT * FROM users WHERE oauth_provider = 'github' AND oauth_id = ?").get(String(githubId));
+    }
+    if (!user && email) {
+      user = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
+    }
+    const safeEmail = email || `gh_${githubId}@users.noreply.github.com`;
+    return this.upsertOAuthUser({
+      email: user?.email || safeEmail,
+      display_name: displayName,
+      oauth_provider: 'github',
+      oauth_id: String(githubId),
+      avatar_url: avatarUrl
+    });
   },
   getUserSettings(userId = 1) {
     const row = db.prepare('SELECT * FROM user_settings WHERE user_id = ?').get(userId);
@@ -571,14 +590,22 @@ export const statements = {
     return this.getUserSettings(userId);
   },
   getUserFavorites(userId = 1) {
-    return db.prepare('SELECT * FROM favorites WHERE user_id = ? ORDER BY created_at DESC').all(userId);
+    return db.prepare(`
+      SELECT f.*, t.magnet
+      FROM favorites f
+      LEFT JOIN torrents t ON t.id = f.torrent_id
+      WHERE f.user_id = ?
+      ORDER BY f.created_at DESC
+    `).all(userId);
   },
   getUserHistory(userId = 1, limit = 60) {
     return db.prepare(`
       SELECT h.*,
+             t.magnet,
              EXISTS(SELECT 1 FROM favorites f WHERE f.user_id = @userId AND f.type = 'release' AND f.torrent_id = h.torrent_id) AS is_release_favorite,
              EXISTS(SELECT 1 FROM favorites f WHERE f.user_id = @userId AND f.type = 'track' AND f.filename = h.filename AND f.title = h.title) AS is_track_favorite
       FROM play_history h
+      LEFT JOIN torrents t ON t.id = h.torrent_id
       WHERE h.user_id = @userId
       ORDER BY h.played_at DESC
       LIMIT @limit

@@ -420,12 +420,14 @@ export class RadioEngine {
       slot?.title && slot?.filename
         ? statements.isTrackFavorite(slot.title, slot.filename)
         : false;
+    const magnet = slot?.dbId ? (statements.getTorrentById.get(slot.dbId)?.magnet || null) : null;
 
     return {
       slotId: slot?.id ?? null,
       dbId: slot?.dbId ?? null,
       title: slot?.title ?? (this.isInitializing ? 'Connecting to BitTorrent swarm...' : 'Idle'),
       filename: slot?.filename ?? '',
+      magnet,
       genre: slot?.genre ?? null,
       year: slot?.year ?? null,
       year_start: slot?.year_start ?? slot?.year ?? null,

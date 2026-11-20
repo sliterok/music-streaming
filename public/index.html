@@ -668,6 +668,44 @@
       padding: 1.25rem;
       box-shadow: 0 10px 30px rgba(0,0,0,0.5);
     }
+    .small-link-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: var(--panel-bg);
+      border: 1px solid var(--border);
+      color: var(--accent);
+      padding: 0.25rem 0.55rem;
+      border-radius: 6px;
+      font-size: 0.74rem;
+      text-decoration: none;
+      transition: all 0.15s ease;
+    }
+    .small-link-btn:hover {
+      background: var(--panel-hover);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    .user-avatar {
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      object-fit: cover;
+    }
+    .btn-magnet {
+      color: #38bdf8;
+    }
+    .btn-magnet:hover {
+      border-color: #38bdf8;
+      background: #082f49;
+    }
+    .oauth-box {
+      background: #111116;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.75rem 0.85rem;
+      margin-bottom: 0.75rem;
+    }
     @keyframes fadeIn { from { opacity: 0; transform: translateY(-3px); } to { opacity: 1; transform: translateY(0); } }
   </style>
 </head>
@@ -675,8 +713,11 @@
   <div class="app-header">
     <div class="app-title">TORRENT RADIO // P2P AUDIO</div>
     <div class="header-right">
-      <div class="user-pill" id="userProfilePill">
-        <span>👤 Radio Listener</span>
+      <div id="authHeaderArea" style="display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap;">
+        <div class="user-pill" id="userProfilePill">
+          <span>👤 Radio Listener</span>
+        </div>
+        <button type="button" class="small primary" id="githubAuthBtn">🐙 Sign in with GitHub</button>
       </div>
       <div class="user-pill" style="border-color: #0369a1; color: #38bdf8;">
         <span>📻 Backend P2P Engine</span>
@@ -692,8 +733,8 @@
     <button type="button" class="nav-tab" data-tab="tabConstructor">🧩 Constructor</button>
   </div>
 
-  <!-- Audio Element -->
-  <audio id="audioElement" preload="auto"></audio>
+  <!-- Audio Element (crossorigin="anonymous" enables Web Audio API FFT analysis of backend stream) -->
+  <audio id="audioElement" preload="auto" crossorigin="anonymous"></audio>
 
   <!-- TAB 1: PLAYER -->
   <div id="tabPlayer" class="tab-content active">
@@ -714,14 +755,21 @@
           <span>BitTorrent Peers: <strong id="peers">0</strong></span>
           <span>Speed: <strong id="speed">0 KB/s</strong></span>
         </div>
-        <button type="button" class="small" id="toggleCurrentTracksBtn">📂 Browse Current Release</button>
+        <div style="display: flex; gap: 0.35rem; align-items: center; flex-wrap: wrap;">
+          <button type="button" class="small btn-magnet" id="copyCurrentMagnetBtn" title="Copy magnet link of current release">🧲 Copy Magnet</button>
+          <a id="openCurrentMagnetLink" href="#" target="_blank" class="small-link-btn" title="Open in torrent client" style="display: none;">↗ Client</a>
+          <button type="button" class="small" id="toggleCurrentTracksBtn">📂 Current Release</button>
+        </div>
       </div>
 
       <!-- Current Release Tracks Accordion -->
       <div class="tracklist-drawer" id="currentReleaseDrawer" style="display: none;">
         <div class="drawer-header">
           <span>All Audio Tracks in Current Release</span>
-          <button type="button" class="small" id="closeCurrentDrawerBtn">✕ Close</button>
+          <div style="display: flex; gap: 0.35rem; align-items: center;">
+            <button type="button" class="small btn-magnet" id="copyCurrentDrawerMagnetBtn" title="Copy magnet link">🧲 Copy Magnet</button>
+            <button type="button" class="small" id="closeCurrentDrawerBtn">✕ Close</button>
+          </div>
         </div>
         <div class="tracklist-items" id="currentTracksList">
           <div class="scroll-loader">Loading release tracklist...</div>
@@ -886,13 +934,31 @@
     </div>
   </div>
 
+  <!-- GitHub OAuth Setup & Account Modal -->
+  <div class="modal-backdrop" id="authModal">
+    <div class="modal-card">
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.85rem;">
+        <h3 style="margin: 0; font-size: 1rem; color: #38bdf8; display: flex; align-items: center; gap: 0.4rem;">
+          <span>🐙</span> GitHub Authentication
+        </h3>
+        <button type="button" class="small" id="closeAuthModalBtn">✕</button>
+      </div>
+
+      <div id="authModalBody">
+        <!-- Dynamic content -->
+      </div>
+    </div>
+  </div>
+
   <script>
     // App State
     const state = {
       currentTrack: null,
       currentSlotId: null,
+      currentMagnet: null,
       isPlaying: false,
       isPinned: false,
+      user: null,
       availableGenres: [],
       availableYears: [],
       constructor: {
@@ -942,12 +1008,20 @@
     const privacyModal = document.getElementById('privacyModal');
     const closePrivacyModalBtn = document.getElementById('closePrivacyModalBtn');
 
+    const copyCurrentMagnetBtn = document.getElementById('copyCurrentMagnetBtn');
+    const openCurrentMagnetLink = document.getElementById('openCurrentMagnetLink');
+    const copyCurrentDrawerMagnetBtn = document.getElementById('copyCurrentDrawerMagnetBtn');
     const toggleCurrentTracksBtn = document.getElementById('toggleCurrentTracksBtn');
     const currentReleaseDrawer = document.getElementById('currentReleaseDrawer');
     const closeCurrentDrawerBtn = document.getElementById('closeCurrentDrawerBtn');
     const currentTracksList = document.getElementById('currentTracksList');
 
-    // SoundCloud Dual-Layer Waveform (Pixel-Perfect Alignment)
+    const authModal = document.getElementById('authModal');
+    const closeAuthModalBtn = document.getElementById('closeAuthModalBtn');
+    const authModalBody = document.getElementById('authModalBody');
+    const authHeaderArea = document.getElementById('authHeaderArea');
+
+    // SoundCloud Dual-Layer Waveform (Pixel-Perfect Alignment + Live FFT)
     const BAR_COUNT = 54;
     const waveformBarsWrap = document.getElementById('waveformBarsWrap');
     const waveformBaseLayer = document.getElementById('waveformBaseLayer');
@@ -959,10 +1033,14 @@
     const timeDuration = document.getElementById('timeDuration');
     const bufferInfo = document.getElementById('bufferInfo');
 
+    const defaultHeights = new Float32Array(BAR_COUNT);
+    const currentBarHeights = new Float32Array(BAR_COUNT);
     const baseBars = [];
     const progressBars = [];
     for (let i = 0; i < BAR_COUNT; i++) {
-      const h = Math.floor(16 + 32 * Math.abs(Math.sin((i / BAR_COUNT) * Math.PI * 3.2 + Math.sin(i * 0.75))));
+      const h = Math.floor(14 + 32 * Math.abs(Math.sin((i / BAR_COUNT) * Math.PI * 3.2 + Math.sin(i * 0.75))));
+      defaultHeights[i] = h;
+      currentBarHeights[i] = h;
 
       const barBase = document.createElement('div');
       barBase.className = 'waveform-bar';
@@ -977,6 +1055,141 @@
       progressBars.push(barProg);
     }
 
+    // Web Audio API Live FFT Visualizer
+    let audioCtx = null;
+    let analyser = null;
+    let audioSourceNode = null;
+    let freqData = null;
+    let isAudioCtxInited = false;
+    let fftAnimationId = null;
+
+    function initAudioContext() {
+      if (isAudioCtxInited) {
+        if (audioCtx && audioCtx.state === 'suspended') {
+          audioCtx.resume().catch(() => {});
+        }
+        return;
+      }
+
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) {
+          console.warn('Web Audio API not supported by browser.');
+          return;
+        }
+        audioCtx = new AudioCtx();
+        analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 256; // 128 frequency bins
+        analyser.smoothingTimeConstant = 0.75;
+        freqData = new Uint8Array(analyser.frequencyBinCount);
+
+        audioSourceNode = audioCtx.createMediaElementSource(audio);
+        audioSourceNode.connect(analyser);
+        analyser.connect(audioCtx.destination);
+        isAudioCtxInited = true;
+
+        if (audioCtx.state === 'suspended') {
+          audioCtx.resume().catch(() => {});
+        }
+        startFFTLoop();
+      } catch (err) {
+        console.warn('Web Audio API initialization error:', err);
+      }
+    }
+
+    function startFFTLoop() {
+      if (fftAnimationId) return;
+
+      function renderFFTFrame() {
+        fftAnimationId = requestAnimationFrame(renderFFTFrame);
+
+        if (analyser && !audio.paused && audioCtx && audioCtx.state === 'running') {
+          analyser.getByteFrequencyData(freqData);
+
+          // Check if audio has energy
+          let totalEnergy = 0;
+          for (let k = 0; k < 32; k++) totalEnergy += freqData[k];
+
+          if (totalEnergy > 0) {
+            for (let i = 0; i < BAR_COUNT; i++) {
+              // Human audio frequency mapping: power scale mapping 54 bars across bins
+              const binIndex = Math.min(125, Math.floor(Math.pow(i / (BAR_COUNT - 1), 1.42) * 110) + 1);
+              const b0 = Math.max(0, binIndex - 1);
+              const b1 = binIndex;
+              const b2 = Math.min(127, binIndex + 1);
+              const rawVal = (freqData[b0] + freqData[b1] * 2 + freqData[b2]) / 4;
+
+              // Treble boost to compensate for music rolloff
+              const boost = 1.0 + (i / BAR_COUNT) * 0.85;
+              const scaledVal = Math.min(255, rawVal * boost);
+              const targetH = Math.max(6, Math.min(50, Math.floor((scaledVal / 255) * 44 + 6)));
+
+              // Attack vs Decay smoothing
+              if (targetH > currentBarHeights[i]) {
+                currentBarHeights[i] = currentBarHeights[i] * 0.22 + targetH * 0.78; // Fast rise
+              } else {
+                currentBarHeights[i] = currentBarHeights[i] * 0.76 + targetH * 0.24; // Smooth fall
+              }
+
+              const hStr = `${Math.round(currentBarHeights[i])}px`;
+              baseBars[i].style.height = hStr;
+              progressBars[i].style.height = hStr;
+            }
+            return;
+          }
+        }
+
+        // Resting decay when paused or silent
+        for (let i = 0; i < BAR_COUNT; i++) {
+          const defH = defaultHeights[i] || 16;
+          if (Math.abs(currentBarHeights[i] - defH) > 0.4) {
+            currentBarHeights[i] = currentBarHeights[i] * 0.88 + defH * 0.12;
+            const hStr = `${Math.round(currentBarHeights[i])}px`;
+            baseBars[i].style.height = hStr;
+            progressBars[i].style.height = hStr;
+          }
+        }
+      }
+
+      fftAnimationId = requestAnimationFrame(renderFFTFrame);
+    }
+
+    // Auto-initialize AudioContext on any user gesture
+    ['click', 'touchstart', 'keydown'].forEach((evt) => {
+      window.addEventListener(evt, () => {
+        initAudioContext();
+      }, { passive: true });
+    });
+
+    // Helper: Copy Magnet Link with visual feedback
+    async function copyMagnetLink(magnetStr, btnEl) {
+      if (!magnetStr) {
+        alert('Magnet link not available for this release.');
+        return;
+      }
+      try {
+        await navigator.clipboard.writeText(magnetStr);
+      } catch {
+        const ta = document.createElement('textarea');
+        ta.value = magnetStr;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
+      if (btnEl) {
+        const origText = btnEl.innerHTML;
+        btnEl.innerHTML = '✓ Copied!';
+        btnEl.style.borderColor = '#22c55e';
+        btnEl.style.color = '#86efac';
+        setTimeout(() => {
+          btnEl.innerHTML = origText;
+          btnEl.style.borderColor = '';
+          btnEl.style.color = '';
+        }, 1800);
+      }
+    }
+
     function generateWaveformForTrack(seedStr) {
       let seed = 0;
       for (let i = 0; i < (seedStr || '').length; i++) {
@@ -984,9 +1197,7 @@
       }
       for (let i = 0; i < BAR_COUNT; i++) {
         const pseudo = Math.abs(Math.sin(seed + i * 0.45));
-        const h = Math.floor(14 + 36 * pseudo);
-        baseBars[i].style.height = `${h}px`;
-        progressBars[i].style.height = `${h}px`;
+        defaultHeights[i] = Math.floor(12 + 28 * pseudo);
       }
     }
 
@@ -1133,6 +1344,18 @@
       }
       activeFilterBadge.textContent = `Filter: ${filterDesc}`;
 
+      // Magnet Link handling for currently playing release
+      state.currentMagnet = data.magnet || null;
+      if (data.magnet) {
+        copyCurrentMagnetBtn.style.display = 'inline-flex';
+        copyCurrentMagnetBtn.onclick = () => copyMagnetLink(data.magnet, copyCurrentMagnetBtn);
+        openCurrentMagnetLink.href = data.magnet;
+        openCurrentMagnetLink.style.display = 'inline-flex';
+      } else {
+        copyCurrentMagnetBtn.style.display = 'none';
+        openCurrentMagnetLink.style.display = 'none';
+      }
+
       // Update stream source if track/slot changed
       if (data.slotId && data.slotId !== state.currentSlotId) {
         state.currentSlotId = data.slotId;
@@ -1160,6 +1383,11 @@
 
     // Playback Controls
     playBtn.addEventListener('click', () => {
+      initAudioContext();
+      if (audioCtx && audioCtx.state === 'suspended') {
+        audioCtx.resume();
+      }
+
       if (!audio.src || audio.src === window.location.href) {
         audio.src = `/api/stream?t=${Date.now()}`;
       }
@@ -1300,6 +1528,13 @@
         const data = await res.json();
         const files = data.files || [];
 
+        if (data.magnet) {
+          copyCurrentDrawerMagnetBtn.style.display = 'inline-flex';
+          copyCurrentDrawerMagnetBtn.onclick = () => copyMagnetLink(data.magnet, copyCurrentDrawerMagnetBtn);
+        } else {
+          copyCurrentDrawerMagnetBtn.style.display = 'none';
+        }
+
         if (files.length === 0) {
           currentTracksList.innerHTML = '<div class="scroll-loader">No audio tracks found in this release</div>';
           return;
@@ -1387,10 +1622,17 @@
               <div class="history-actions">
                 <button type="button" class="small primary btn-history-play" title="Play this track">▶ Play</button>
                 <button type="button" class="small btn-history-pin" title="Pin this release">📌 Pin</button>
+                ${item.magnet ? `<button type="button" class="small btn-magnet btn-history-magnet" title="Copy release magnet link">🧲 Magnet</button>` : ''}
+                ${item.magnet ? `<a class="small-link-btn" href="${item.magnet}" target="_blank" title="Open magnet in desktop torrent client">↗</a>` : ''}
                 <button type="button" class="small btn-history-goto" title="View in Releases Manager">🗄️ Go To Release</button>
               </div>
             </div>
           `;
+
+          const histMagBtn = div.querySelector('.btn-history-magnet');
+          if (histMagBtn) {
+            histMagBtn.addEventListener('click', () => copyMagnetLink(item.magnet, histMagBtn));
+          }
 
           div.querySelector('.btn-history-play').addEventListener('click', () => {
             playSpecificTrack(item.torrent_id, item.filename);
@@ -1516,6 +1758,8 @@
             <button type="button" class="small primary btn-rel-play" title="Play release">▶ Play</button>
             <button type="button" class="small btn-rel-tracks" title="View individual songs">📂 Tracks</button>
             <button type="button" class="small btn-rel-pin" title="Pin release">📌 Pin</button>
+            ${r.magnet ? `<button type="button" class="small btn-magnet btn-rel-magnet" title="Copy release magnet link">🧲 Magnet</button>` : ''}
+            ${r.magnet ? `<a class="small-link-btn" href="${r.magnet}" target="_blank" title="Open magnet in desktop torrent client">↗</a>` : ''}
             <button type="button" class="small btn-rel-fav ${r.is_favorite ? 'active' : ''}">${r.is_favorite ? '♥' : '♡'}</button>
             ${r.status === 'banned' ? '<button type="button" class="small btn-rel-unban">Unban</button>' : ''}
             ${r.status === 'dead' ? '<button type="button" class="small btn-rel-revive">Revive</button>' : ''}
@@ -1524,6 +1768,11 @@
         </div>
         <div class="release-tracks-container" id="tracks_container_${r.id}"></div>
       `;
+
+      const relMagBtn = card.querySelector('.btn-rel-magnet');
+      if (relMagBtn) {
+        relMagBtn.addEventListener('click', () => copyMagnetLink(r.magnet, relMagBtn));
+      }
 
       card.querySelector('.btn-rel-play').addEventListener('click', () => {
         playSpecificTrack(r.id);
@@ -1571,11 +1820,19 @@
           }
 
           tracksContainer.innerHTML = `
-            <div style="font-size: 0.75rem; font-weight: 600; margin-bottom: 0.4rem; color: #38bdf8;">
-              ${files.length} Audio Tracks:
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.4rem;">
+              <div style="font-size: 0.75rem; font-weight: 600; color: #38bdf8;">
+                ${files.length} Audio Tracks:
+              </div>
+              ${(data.magnet || r.magnet) ? `<button type="button" class="small btn-magnet btn-card-drawer-magnet">🧲 Copy Release Magnet</button>` : ''}
             </div>
             <div style="display: flex; flex-direction: column; gap: 0.25rem;"></div>
           `;
+
+          const copyCardMagBtn = tracksContainer.querySelector('.btn-card-drawer-magnet');
+          if (copyCardMagBtn) {
+            copyCardMagBtn.addEventListener('click', () => copyMagnetLink(data.magnet || r.magnet, copyCardMagBtn));
+          }
           const listDiv = tracksContainer.querySelector('div:last-child');
 
           files.forEach((f, idx) => {
@@ -1880,9 +2137,212 @@
       }
     });
 
+    // GitHub Authentication & Multi-Device Sync
+    async function fetchCurrentUser() {
+      try {
+        const res = await fetch('/api/auth/me');
+        if (res.ok) {
+          const data = await res.json();
+          state.user = data.user || null;
+          updateAuthHeader();
+        }
+      } catch (e) {
+        console.warn('Auth me error', e);
+      }
+    }
+
+    function updateAuthHeader() {
+      const container = document.getElementById('authHeaderArea');
+      if (!container) return;
+      const user = state.user;
+      if (user && user.oauth_provider === 'github') {
+        container.innerHTML = `
+          <div class="user-pill" id="userProfilePill" style="cursor: pointer; border-color: #0284c7; color: #38bdf8;" title="Click for GitHub profile & account details">
+            ${user.avatar_url ? `<img src="${user.avatar_url}" class="user-avatar" alt="avatar" />` : '🐙'}
+            <strong style="color: #fff;">${user.display_name || user.email}</strong>
+            <span class="badge-status active" style="font-size: 0.65rem; padding: 0.1rem 0.35rem;">GitHub</span>
+          </div>
+          <button type="button" class="small" id="logoutBtn" title="Sign out to guest account">Sign out</button>
+        `;
+        document.getElementById('userProfilePill').addEventListener('click', openAuthModal);
+        document.getElementById('logoutBtn').addEventListener('click', handleLogout);
+      } else {
+        container.innerHTML = `
+          <div class="user-pill" id="userProfilePill" style="cursor: pointer;" title="Guest listener (Local session)">
+            <span>👤 Guest Listener</span>
+          </div>
+          <button type="button" class="small primary" id="githubAuthBtn" title="Sign in with GitHub to sync likes & history across devices">🐙 Sign in with GitHub</button>
+        `;
+        document.getElementById('userProfilePill').addEventListener('click', openAuthModal);
+        document.getElementById('githubAuthBtn').addEventListener('click', openAuthModal);
+      }
+    }
+
+    async function openAuthModal() {
+      authModal.classList.add('open');
+
+      let config = { isConfigured: false, redirectUri: `${window.location.origin}/auth` };
+      try {
+        const cfgRes = await fetch('/api/auth/config');
+        if (cfgRes.ok) config = await cfgRes.json();
+      } catch {}
+
+      const user = state.user;
+      if (user && user.oauth_provider === 'github') {
+        authModalBody.innerHTML = `
+          <div class="oauth-box" style="display: flex; gap: 0.85rem; align-items: center;">
+            ${user.avatar_url ? `<img src="${user.avatar_url}" style="width: 48px; height: 48px; border-radius: 50%; border: 2px solid #38bdf8;" />` : ''}
+            <div>
+              <div style="font-size: 0.95rem; font-weight: 700; color: #fff;">${user.display_name}</div>
+              <div style="font-size: 0.78rem; color: var(--text-dim);">${user.email}</div>
+              <div style="font-size: 0.72rem; color: #38bdf8; margin-top: 0.2rem;">Connected via GitHub OAuth (ID: ${user.oauth_id})</div>
+            </div>
+          </div>
+          <p style="font-size: 0.8rem; color: var(--text-muted); margin: 0.75rem 0;">
+            ✓ Your favorite songs, favorite releases, play history, and constructor query are automatically persisted and synchronized across all your devices.
+          </p>
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 1rem;">
+            <button type="button" class="small ban" id="modalLogoutBtn">Sign Out of GitHub</button>
+            <button type="button" class="small primary" id="modalCloseOkBtn">Done</button>
+          </div>
+        `;
+        document.getElementById('modalLogoutBtn').addEventListener('click', handleLogout);
+        document.getElementById('modalCloseOkBtn').addEventListener('click', () => authModal.classList.remove('open'));
+      } else {
+        authModalBody.innerHTML = `
+          <p style="margin-top: 0; color: var(--text); font-size: 0.82rem;">
+            Sign in with your <strong>GitHub</strong> account to synchronize your favorite tracks, releases, history, and search presets across multiple devices.
+          </p>
+
+          <div class="oauth-box" style="text-align: center; padding: 1.1rem;">
+            <a href="/auth/github" class="primary" style="display: inline-flex; align-items: center; gap: 0.5rem; text-decoration: none; padding: 0.55rem 1.25rem; font-size: 0.88rem; font-weight: 600; background: #238636; border: 1px solid #2ea043; color: #fff; border-radius: 6px;">
+              <span>🐙</span> Continue with GitHub
+            </a>
+            <div style="font-size: 0.72rem; color: var(--text-dim); margin-top: 0.6rem;">
+              Redirects to GitHub OAuth authorize &bull; Callback: <code>/auth</code>
+            </div>
+          </div>
+
+          <!-- Instant Dev / Demo Login Option -->
+          <div class="oauth-box">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.4rem;">
+              <strong style="color: #e4e4e7; font-size: 0.78rem;">⚡ Instant Demo Sign-In (No OAuth app required):</strong>
+            </div>
+            <p style="font-size: 0.73rem; color: var(--text-dim); margin: 0 0 0.5rem 0;">
+              Test multi-device persistence and user sync immediately with a mock GitHub profile:
+            </p>
+            <button type="button" class="small primary" id="demoLoginBtn">Sign In as @octocat</button>
+          </div>
+
+          <!-- OAuth Application Configuration Setup -->
+          <details style="margin-top: 0.75rem; background: #16161b; border: 1px solid var(--border); border-radius: 6px; padding: 0.65rem;">
+            <summary style="cursor: pointer; font-size: 0.76rem; color: var(--accent); font-weight: 600;">
+              ⚙️ GitHub OAuth App Configuration (${config.isConfigured ? '✓ Configured' : 'Needs Setup'})
+            </summary>
+            <div style="margin-top: 0.65rem; font-size: 0.75rem;">
+              <p style="margin: 0 0 0.4rem 0;">
+                To use your own GitHub OAuth application:
+              </p>
+              <ol style="padding-left: 1.2rem; margin: 0 0 0.6rem 0; color: var(--text-dim);">
+                <li>Go to GitHub → Settings → Developer settings → OAuth Apps.</li>
+                <li>Set <strong>Authorization callback URL</strong> to: <code>${config.redirectUri}</code></li>
+              </ol>
+              <div style="display: flex; flex-direction: column; gap: 0.45rem;">
+                <input type="text" id="cfgClientId" placeholder="GitHub Client ID" style="font-size: 0.75rem; padding: 0.35rem 0.5rem;" />
+                <input type="text" id="cfgClientSecret" placeholder="GitHub Client Secret" style="font-size: 0.75rem; padding: 0.35rem 0.5rem;" />
+                <button type="button" class="small primary" id="saveOAuthConfigBtn">Save Credentials</button>
+              </div>
+            </div>
+          </details>
+        `;
+
+        const demoBtn = document.getElementById('demoLoginBtn');
+        if (demoBtn) {
+          demoBtn.addEventListener('click', async () => {
+            demoBtn.disabled = true;
+            demoBtn.textContent = 'Signing in...';
+            try {
+              const res = await fetch('/api/auth/dev-login', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ username: 'octocat' })
+              });
+              const d = await res.json();
+              if (d.success) {
+                state.user = d.user;
+                authModal.classList.remove('open');
+                updateAuthHeader();
+                loadHistory();
+                loadReleaseCounts();
+                alert(`Signed in as GitHub user: ${d.user.display_name}! Multi-device sync is active.`);
+              }
+            } catch (e) {
+              alert('Demo login failed: ' + e.message);
+            }
+          });
+        }
+
+        const saveCfgBtn = document.getElementById('saveOAuthConfigBtn');
+        if (saveCfgBtn) {
+          saveCfgBtn.addEventListener('click', async () => {
+            const clientId = document.getElementById('cfgClientId').value.trim();
+            const clientSecret = document.getElementById('cfgClientSecret').value.trim();
+            if (!clientId || !clientSecret) return alert('Please enter both Client ID and Client Secret');
+            await fetch('/api/auth/config', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ clientId, clientSecret })
+            });
+            alert('GitHub OAuth credentials saved! You can now click "Continue with GitHub".');
+            openAuthModal();
+          });
+        }
+      }
+    }
+
+    async function handleLogout() {
+      if (!confirm('Sign out of your GitHub account?')) return;
+      try {
+        await fetch('/api/auth/logout', { method: 'POST' });
+        state.user = null;
+        updateAuthHeader();
+        authModal.classList.remove('open');
+        loadHistory();
+        loadReleaseCounts();
+      } catch (e) {
+        console.error('Logout error', e);
+      }
+    }
+
+    function checkUrlAuthParams() {
+      const urlParams = new URLSearchParams(window.location.search);
+      if (urlParams.get('login_success')) {
+        const newUrl = window.location.pathname;
+        window.history.replaceState({}, document.title, newUrl);
+        alert('✓ Successfully signed in with GitHub! Multi-device sync is now active.');
+      } else if (urlParams.get('auth_error')) {
+        const err = urlParams.get('auth_error');
+        const newUrl = window.location.pathname;
+        window.history.replaceState({}, document.title, newUrl);
+        alert(`GitHub Sign-in Error: ${err}`);
+      } else if (urlParams.get('auth_modal') === 'setup') {
+        const newUrl = window.location.pathname;
+        window.history.replaceState({}, document.title, newUrl);
+        openAuthModal();
+      }
+    }
+
+    closeAuthModalBtn.addEventListener('click', () => authModal.classList.remove('open'));
+    authModal.addEventListener('click', (e) => {
+      if (e.target === authModal) authModal.classList.remove('open');
+    });
+
     // App Initialization
     async function initApp() {
       try {
+        checkUrlAuthParams();
+        await fetchCurrentUser();
+
         const res = await fetch('/api/filters');
         const data = await res.json();
         state.availableGenres = data.genres || [];

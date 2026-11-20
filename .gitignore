@@ -3,3 +3,4 @@ in-browser/*.json
 *.txt
 *.db
 radio.db*
+.env
