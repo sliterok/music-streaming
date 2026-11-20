@@ -1,7 +1,14 @@
 import WebTorrent from 'webtorrent';
 import MemoryChunkStore from 'memory-chunk-store';
 import path from 'node:path';
+import fs from 'node:fs';
+import * as mm from 'music-metadata';
 import { statements, normalizeGenreQuery } from './db.js';
+
+const COVERS_DIR = path.resolve('data/covers');
+if (!fs.existsSync(COVERS_DIR)) {
+  try { fs.mkdirSync(COVERS_DIR, { recursive: true }); } catch {}
+}
 
 const AUDIO_EXTS = new Set(['.mp3', '.m4a', '.ogg', '.flac', '.opus', '.wav']);
 const MAX_FILE_BYTES = 500 * 1024 * 1024; // 500 MB cap
@@ -402,13 +409,24 @@ export class UserPlaybackSession {
       this.nextSlot = null;
     }
 
-    if (this.currentSlot) {
-      this.engine.destroySlot(this.currentSlot, this);
+    const isSameTorrent = this.currentSlot?.dbId === torrentId && this.currentSlot?.torrent && !this.currentSlot.torrent.destroyed;
+    const oldSlot = this.currentSlot;
+
+    // Only destroy slot before loading if changing to a completely different torrent
+    if (!isSameTorrent && oldSlot) {
+      this.engine.destroySlot(oldSlot, this);
       this.currentSlot = null;
+      this.releaseFilesPlayed.clear();
     }
 
-    this.currentSlot = await this.engine.loadTorrentTrack(row, { preferredFilename: filename });
-    this.releaseFilesPlayed.clear();
+    const newSlot = await this.engine.loadTorrentTrack(row, { preferredFilename: filename });
+
+    // Clean up old slot if switching within the same torrent
+    if (isSameTorrent && oldSlot && oldSlot !== newSlot) {
+      this.engine.destroySlot(oldSlot, this);
+    }
+
+    this.currentSlot = newSlot;
     if (this.currentSlot?.filename) {
       this.releaseFilesPlayed.add(this.currentSlot.filename);
     }
@@ -581,7 +599,8 @@ export class UserPlaybackSession {
       playbackState: this.playbackState,
       shuffleMode: this.shuffleMode,
       activeDeviceId: this.activeDeviceId,
-      loopMode: this.loopMode
+      loopMode: this.loopMode,
+      coverUrl: slot?.dbId ? `/api/cover?torrentId=${slot.dbId}&slotId=${slot.id}` : null
     };
   }
 
@@ -606,6 +625,7 @@ export class RadioEngine {
     });
     this.userSessions = new Map();
     this.allSlots = new Map();
+    this.coverCache = new Map();
     this.slotCounter = 0;
 
     this.client.on('error', (err) => {
@@ -667,6 +687,140 @@ export class RadioEngine {
     }
     const defaultSession = this.userSessions.get(1);
     return defaultSession ? defaultSession.getSlotForStream(slotId) : null;
+  }
+
+  async getCoverArt(torrentId, slotId = null) {
+    const tId = parseInt(torrentId, 10);
+    if (!tId && !slotId) return null;
+
+    if (tId && this.coverCache.has(tId)) {
+      return this.coverCache.get(tId);
+    }
+
+    if (tId) {
+      for (const ext of ['.jpg', '.jpeg', '.png', '.webp']) {
+        const filePath = path.join(COVERS_DIR, `${tId}${ext}`);
+        if (fs.existsSync(filePath)) {
+          try {
+            const buffer = fs.readFileSync(filePath);
+            const mime = ext === '.png' ? 'image/png' : (ext === '.webp' ? 'image/webp' : 'image/jpeg');
+            const result = { mime, buffer };
+            this.coverCache.set(tId, result);
+            return result;
+          } catch {}
+        }
+      }
+    }
+
+    let slot = null;
+    if (slotId) {
+      slot = this.allSlots.get(parseInt(slotId, 10));
+    }
+    if (!slot && tId) {
+      for (const s of this.allSlots.values()) {
+        if (s.dbId === tId && s.torrent && !s.torrent.destroyed) {
+          slot = s;
+          break;
+        }
+      }
+    }
+
+    if (!slot || !slot.torrent) return null;
+    return await this.extractCover(slot);
+  }
+
+  async extractCover(slot) {
+    if (!slot || !slot.torrent) return null;
+    const tId = slot.dbId;
+
+    if (tId && this.coverCache.has(tId)) {
+      return this.coverCache.get(tId);
+    }
+
+    // 1. Check if torrent has a standalone image file (cover.jpg, folder.jpg, front.jpg, *.jpg, etc.)
+    const imageFiles = slot.torrent.files ? slot.torrent.files.filter((f) => {
+      const ext = path.extname(f.name).toLowerCase();
+      return ['.jpg', '.jpeg', '.png', '.webp'].includes(ext) && f.length > 0 && f.length < 15 * 1024 * 1024;
+    }) : [];
+
+    if (imageFiles.length > 0) {
+      imageFiles.sort((a, b) => {
+        const scoreA = /cover|folder|front|album|art/i.test(a.name) ? 2 : 1;
+        const scoreB = /cover|folder|front|album|art/i.test(b.name) ? 2 : 1;
+        return scoreB - scoreA;
+      });
+
+      const imgFile = imageFiles[0];
+      try {
+        imgFile.select();
+        const buffer = await new Promise((resolve) => {
+          const chunks = [];
+          const stream = imgFile.createReadStream();
+          const timer = setTimeout(() => {
+            try { stream.destroy(); } catch {}
+            resolve(null);
+          }, 5000);
+          stream.on('data', (c) => chunks.push(c));
+          stream.on('end', () => {
+            clearTimeout(timer);
+            resolve(Buffer.concat(chunks));
+          });
+          stream.on('error', () => {
+            clearTimeout(timer);
+            resolve(null);
+          });
+        });
+
+        if (buffer && buffer.length > 0) {
+          const ext = path.extname(imgFile.name).toLowerCase();
+          const mime = ext === '.png' ? 'image/png' : (ext === '.webp' ? 'image/webp' : 'image/jpeg');
+          const result = { mime, buffer };
+          if (tId) {
+            this.coverCache.set(tId, result);
+            try { fs.writeFileSync(path.join(COVERS_DIR, `${tId}${ext}`), buffer); } catch {}
+          }
+          return result;
+        }
+      } catch (err) {
+        console.warn(`[Cover Art] Failed to read image file "${imgFile.name}":`, err.message);
+      }
+    }
+
+    // 2. Check embedded ID3/FLAC metadata picture in slot.file
+    if (slot.file) {
+      try {
+        slot.file.select();
+        const stream = slot.file.createReadStream({
+          start: 0,
+          end: Math.min(slot.file.length - 1, 3 * 1024 * 1024)
+        });
+
+        const metadata = await Promise.race([
+          mm.parseStream(stream, {
+            mimeType: slot.file.name.endsWith('.flac') ? 'audio/flac' : 'audio/mpeg',
+            size: slot.file.length
+          }, { duration: false, skipPostHeaders: true }),
+          new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 5000))
+        ]);
+
+        if (metadata.common?.picture && metadata.common.picture.length > 0) {
+          const pic = metadata.common.picture[0];
+          const mime = pic.format || 'image/jpeg';
+          const buffer = Buffer.from(pic.data);
+          const ext = mime.includes('png') ? '.png' : '.jpg';
+          const result = { mime, buffer };
+          if (tId) {
+            this.coverCache.set(tId, result);
+            try { fs.writeFileSync(path.join(COVERS_DIR, `${tId}${ext}`), buffer); } catch {}
+          }
+          return result;
+        }
+      } catch (err) {
+        // Embedded metadata parsing failed or timed out
+      }
+    }
+
+    return null;
   }
 
   // Delegation helpers accepting userId
@@ -839,6 +993,7 @@ export class RadioEngine {
           filename: picked.name
         };
         this.allSlots.set(slot.id, slot);
+        this.extractCover(slot).catch(() => {});
         return slot;
       }
     }
@@ -934,6 +1089,7 @@ export class RadioEngine {
           filename: selectedFile.name
         };
         this.allSlots.set(resultSlot.id, resultSlot);
+        this.extractCover(resultSlot).catch(() => {});
 
         if (selectedFile.downloaded > 0) {
           settled = true;

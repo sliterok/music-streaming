@@ -347,6 +347,25 @@ app.get('/api/stream', (req, res) => {
   }
 });
 
+// Serve Album / Track Cover Art
+app.get('/api/cover', async (req, res) => {
+  try {
+    const { torrentId, slotId } = req.query;
+    const cover = await engine.getCoverArt(torrentId, slotId);
+    if (!cover || !cover.buffer) {
+      return res.status(404).json({ error: 'No cover art found' });
+    }
+    res.set({
+      'Content-Type': cover.mime || 'image/jpeg',
+      'Content-Length': cover.buffer.length,
+      'Cache-Control': 'public, max-age=86400'
+    });
+    res.end(cover.buffer);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // Engine Status
 app.get('/api/status', async (req, res) => {
   try {

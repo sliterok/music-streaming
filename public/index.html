@@ -503,6 +503,45 @@
         fill: rgba(245, 158, 11, 0.35);
         stroke: #f59e0b;
       }
+      .track-title-wrap {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 0.5rem;
+      }
+      .btn-icon-fav {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 32px;
+        height: 32px;
+        flex-shrink: 0;
+        border-radius: 50%;
+        background: rgba(255, 255, 255, 0.05);
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        color: var(--text-muted);
+        cursor: pointer;
+        transition: all 0.15s ease;
+      }
+      .btn-icon-fav:hover {
+        background: rgba(244, 63, 94, 0.12);
+        border-color: rgba(244, 63, 94, 0.35);
+        color: var(--heart);
+        transform: scale(1.08);
+      }
+      .btn-icon-fav.active {
+        background: var(--heart-dim);
+        border-color: rgba(244, 63, 94, 0.5);
+        color: var(--heart);
+      }
+      .btn-icon-fav.active svg {
+        fill: currentColor;
+      }
+      .btn-tool-ban:hover {
+        background: rgba(239, 68, 68, 0.15);
+        border-color: rgba(239, 68, 68, 0.4);
+        color: #f87171;
+      }
       .release-icon-actions {
         display: flex;
         align-items: center;
@@ -1034,32 +1073,29 @@
       .telemetry-strip {
         display: flex;
         align-items: center;
-        justify-content: space-between;
+        justify-content: center;
         flex-wrap: wrap;
-        gap: 0.75rem;
-        padding: 0.7rem 1rem;
-        background: rgba(9, 9, 14, 0.55);
+        gap: 0.65rem;
+        padding: 0.32rem 0.75rem;
+        background: rgba(9, 9, 14, 0.45);
         border: 1px solid var(--border-subtle);
         border-radius: var(--radius-sm);
-        font-size: 0.76rem;
+        font-size: 0.72rem;
         color: var(--text-muted);
       }
-      .telemetry-left {
-        display: flex;
+      .telemetry-pill {
+        display: inline-flex;
         align-items: center;
-        gap: 0.55rem;
-        color: var(--text-secondary);
-      }
-      .telemetry-right {
-        display: flex;
-        align-items: center;
-        gap: 1rem;
+        gap: 0.35rem;
         font-family: var(--font-mono);
-        font-size: 0.73rem;
-        flex-wrap: wrap;
+        font-size: 0.72rem;
+        white-space: nowrap;
       }
-      .telemetry-right strong {
+      .telemetry-pill strong {
         color: var(--text-primary);
+      }
+      .telemetry-pill svg {
+        color: var(--accent);
       }
 
       /* Current Release Tracklist Panel */
@@ -1068,11 +1104,8 @@
         border: 1px solid var(--border-subtle);
         border-radius: var(--radius-md);
         overflow: hidden;
-        display: none;
-        animation: viewFade 0.15s ease;
-      }
-      .tracklist-panel.open {
         display: block;
+        animation: viewFade 0.15s ease;
       }
       .tracklist-panel-head {
         display: flex;
@@ -1989,15 +2022,19 @@
         }
         .transport-bar {
           display: flex;
-          flex-direction: column;
-          gap: 0.55rem;
+          align-items: center;
+          justify-content: center;
+          gap: 0.65rem;
           padding-top: 0.1rem;
         }
         .transport-center {
-          order: 1;
-          gap: 0.65rem;
           width: 100%;
           justify-content: center;
+          gap: 0.65rem;
+        }
+        .transport-right,
+        .volume-group {
+          display: none !important;
         }
         .play-fab {
           width: 48px;
@@ -2015,33 +2052,17 @@
           width: 34px;
           height: 34px;
         }
-        .transport-left {
-          order: 2;
-          width: 100%;
-          justify-content: center;
-          gap: 0.35rem;
-        }
-        .transport-right {
-          order: 3;
-          width: 100%;
-          justify-content: center;
-          gap: 0.5rem;
-        }
-        .transport-left .btn,
-        .transport-right .btn {
-          padding: 0.26rem 0.55rem;
-          font-size: 0.75rem;
-        }
-        .volume-group {
-          padding: 0.18rem 0.5rem 0.18rem 0.3rem;
-        }
-        .volume-slider {
-          width: 72px;
-        }
         .telemetry-strip {
-          padding: 0.35rem 0.65rem;
-          font-size: 0.7rem;
+          padding: 0.22rem 0.45rem;
+          font-size: 0.68rem;
           gap: 0.4rem;
+          justify-content: center;
+        }
+        .tracklist-panel {
+          margin-top: 0.45rem;
+        }
+        .tracklist-items {
+          max-height: 250px;
         }
         .releases-scroll-container {
           max-height: none;
@@ -2333,11 +2354,11 @@
                   <div class="artwork-box" id="artworkBox">
                     <img
                       id="artworkImg"
-                      src="/api/artwork?size=512"
+                      src=""
                       alt="Release Artwork"
-                      onerror="this.style.display = 'none'"
+                      style="display: none"
                     />
-                    <div class="artwork-fallback">
+                    <div class="artwork-fallback" id="artworkFallback">
                       <div class="vinyl-disc"></div>
                     </div>
                   </div>
@@ -2346,9 +2367,31 @@
                     <div class="track-kicker">
                       <span id="playingStateLabel">Ready to stream</span>
                     </div>
-                    <h1 class="track-primary-title" id="trackFilename">
-                      Connecting to radio stream...
-                    </h1>
+                    <div class="track-title-wrap">
+                      <h1 class="track-primary-title" id="trackFilename">
+                        Connecting to radio stream...
+                      </h1>
+                      <button
+                        type="button"
+                        id="favSongBtn"
+                        class="btn-icon-fav"
+                        title="Like Track (F)"
+                        aria-label="Like Track"
+                      >
+                        <svg
+                          viewBox="0 0 24 24"
+                          width="18"
+                          height="18"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-width="2"
+                        >
+                          <path
+                            d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"
+                          />
+                        </svg>
+                      </button>
+                    </div>
                     <div class="track-release-subtitle" id="trackTitle">—</div>
 
                     <div class="track-meta-pills">
@@ -2363,10 +2406,10 @@
                     <div class="release-icon-actions" role="toolbar" aria-label="Release Actions">
                       <button
                         type="button"
-                        class="btn-icon-tool"
-                        id="toggleCurrentTracksBtn"
-                        title="Release Tracklist (T)"
-                        aria-label="View Release Tracklist"
+                        class="btn-icon-tool btn-fav-album"
+                        id="favReleaseBtn"
+                        title="Like Release / Album (A)"
+                        aria-label="Like Release / Album"
                       >
                         <svg
                           viewBox="0 0 24 24"
@@ -2376,12 +2419,27 @@
                           stroke="currentColor"
                           stroke-width="2"
                         >
-                          <line x1="8" y1="6" x2="21" y2="6" />
-                          <line x1="8" y1="12" x2="21" y2="12" />
-                          <line x1="8" y1="18" x2="21" y2="18" />
-                          <line x1="3" y1="6" x2="3.01" y2="6" />
-                          <line x1="3" y1="12" x2="3.01" y2="12" />
-                          <line x1="3" y1="18" x2="3.01" y2="18" />
+                          <circle cx="12" cy="12" r="10" />
+                          <circle cx="12" cy="12" r="3" />
+                        </svg>
+                      </button>
+                      <button
+                        type="button"
+                        class="btn-icon-tool btn-tool-ban"
+                        id="banBtn"
+                        title="Ban Release from Rotation (B)"
+                        aria-label="Ban Release from Rotation"
+                      >
+                        <svg
+                          viewBox="0 0 24 24"
+                          width="16"
+                          height="16"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-width="2"
+                        >
+                          <circle cx="12" cy="12" r="10" />
+                          <line x1="4.93" y1="4.93" x2="19.07" y2="19.07" />
                         </svg>
                       </button>
                       <button
@@ -2458,13 +2516,6 @@
                     <div class="waveform-hover-badge" id="waveformHoverBadge">
                       00:00
                     </div>
-                    <div
-                      class="waveform-zoom-badge"
-                      id="waveformZoomBadge"
-                      style="display: none"
-                    >
-                      5:00 window
-                    </div>
                   </div>
                   <div class="waveform-time">
                     <span id="timeCurrent">00:00</span>
@@ -2475,67 +2526,6 @@
 
                 <!-- Transport Controls -->
                 <div class="transport-bar">
-                  <div class="transport-left">
-                    <button
-                      type="button"
-                      id="favSongBtn"
-                      class="btn btn-sm btn-fav"
-                      title="Like Track (F)"
-                    >
-                      <svg
-                        viewBox="0 0 24 24"
-                        width="14"
-                        height="14"
-                        fill="none"
-                        stroke="currentColor"
-                        stroke-width="2"
-                      >
-                        <path
-                          d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"
-                        />
-                      </svg>
-                      <span>Track</span>
-                    </button>
-                    <button
-                      type="button"
-                      id="favReleaseBtn"
-                      class="btn btn-sm btn-fav-album"
-                      title="Like Release / Album (A)"
-                    >
-                      <svg
-                        viewBox="0 0 24 24"
-                        width="14"
-                        height="14"
-                        fill="none"
-                        stroke="currentColor"
-                        stroke-width="2"
-                      >
-                        <circle cx="12" cy="12" r="10" />
-                        <circle cx="12" cy="12" r="3" />
-                      </svg>
-                      <span>Album</span>
-                    </button>
-                    <button
-                      type="button"
-                      id="banBtn"
-                      class="btn btn-sm btn-danger"
-                      title="Ban Release from Rotation (B)"
-                    >
-                      <svg
-                        viewBox="0 0 24 24"
-                        width="14"
-                        height="14"
-                        fill="none"
-                        stroke="currentColor"
-                        stroke-width="2"
-                      >
-                        <circle cx="12" cy="12" r="10" />
-                        <line x1="4.93" y1="4.93" x2="19.07" y2="19.07" />
-                      </svg>
-                      <span>Ban</span>
-                    </button>
-                  </div>
-
                   <div class="transport-center">
                     <button
                       type="button"
@@ -2558,6 +2548,7 @@
                       class="skip-btn"
                       id="prevBtn"
                       title="Previous Track (Shift + ←)"
+                      aria-label="Previous Track"
                     >
                       <svg viewBox="0 0 24 24">
                         <path d="M6 6h2v12H6zm3.5 6l8.5 6V6z" />
@@ -2568,6 +2559,7 @@
                       class="play-fab"
                       id="playBtn"
                       title="Play / Pause (Space)"
+                      aria-label="Play / Pause"
                     >
                       <svg id="playBtnIcon" viewBox="0 0 24 24">
                         <path d="M8 5v14l11-7z" />
@@ -2578,6 +2570,7 @@
                       class="skip-btn"
                       id="skipBtn"
                       title="Next Track (Shift + →)"
+                      aria-label="Next Track"
                     >
                       <svg viewBox="0 0 24 24">
                         <path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z" />
@@ -2600,13 +2593,14 @@
                     </button>
                   </div>
 
-                  <div class="transport-right">
+                  <div class="transport-right desktop-only">
                     <div class="volume-group">
                       <button
                         type="button"
                         class="btn btn-icon-sm btn-ghost"
                         id="muteBtn"
                         title="Mute / Unmute (M)"
+                        aria-label="Mute"
                       >
                         <svg
                           id="volumeIcon"
@@ -2635,34 +2629,40 @@
                   </div>
                 </div>
 
-                <!-- Understated Telemetry Strip -->
-                <div class="telemetry-strip">
-                  <div class="telemetry-left">
+                <!-- Compact Telemetry Pill Strip -->
+                <div class="telemetry-strip" id="telemetryStrip">
+                  <div class="telemetry-pill" id="swarmStatusPill" title="BitTorrent Swarm Connection Status">
                     <i class="status-dot buffering" id="swarmDot"></i>
-                    <span id="swarmStatusText"
-                      >Connecting to BitTorrent swarm...</span
-                    >
+                    <span id="swarmStatusText" style="display: none;">Connecting...</span>
+                    <span><strong id="peers">0</strong> peers</span>
                   </div>
-                  <div class="telemetry-right">
-                    <span>Peers: <strong id="peers">0</strong></span>
-                    <span>Speed: <strong id="speed">0 KB/s</strong></span>
-                    <span>Buffer: <strong id="progressText">0%</strong></span>
-                    <span
-                      id="prefetchBadge"
-                      style="color: var(--accent); font-weight: 600"
-                      >Prefetching...</span
-                    >
+                  <div class="telemetry-pill" title="Current Download Speed">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                      <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
+                    </svg>
+                    <span id="speed">0 KB/s</span>
+                  </div>
+                  <div class="telemetry-pill" title="Playback Buffer Progress">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                      <polyline points="7 10 12 15 17 10"></polyline>
+                      <line x1="12" y1="15" x2="12" y2="3"></line>
+                    </svg>
+                    <span id="progressText">0%</span>
+                  </div>
+                  <div class="telemetry-pill" id="prefetchPill" title="Next Track Status">
+                    <span id="prefetchBadge" style="color: var(--accent); font-weight: 600">Prefetching...</span>
                   </div>
                 </div>
               </div>
 
-              <!-- Expandable Release Tracklist -->
+              <!-- Embedded Release Tracklist (Always Open) -->
               <div class="tracklist-panel" id="currentReleaseDrawer">
                 <div class="tracklist-panel-head">
                   <div class="tracklist-panel-title">
                     <svg
-                      width="16"
-                      height="16"
+                      width="15"
+                      height="15"
                       viewBox="0 0 24 24"
                       fill="none"
                       stroke="var(--accent)"
@@ -2674,21 +2674,15 @@
                     </svg>
                     <span>Tracks in Current Release</span>
                   </div>
-                  <div style="display: flex; gap: 0.4rem; align-items: center">
+                  <div class="tracklist-panel-actions">
                     <button
                       type="button"
                       class="btn btn-xs"
                       id="copyCurrentDrawerMagnetBtn"
                       style="display: none"
+                      title="Copy Magnet Link"
                     >
                       Copy Magnet
-                    </button>
-                    <button
-                      type="button"
-                      class="btn btn-xs btn-ghost"
-                      id="closeCurrentDrawerBtn"
-                    >
-                      Close
                     </button>
                   </div>
                 </div>
@@ -3441,16 +3435,12 @@
       const copyCurrentDrawerMagnetBtn = document.getElementById(
         "copyCurrentDrawerMagnetBtn",
       );
-      const toggleCurrentTracksBtn = document.getElementById(
-        "toggleCurrentTracksBtn",
-      );
       const currentReleaseDrawer = document.getElementById(
         "currentReleaseDrawer",
       );
-      const closeCurrentDrawerBtn = document.getElementById(
-        "closeCurrentDrawerBtn",
-      );
       const currentTracksList = document.getElementById("currentTracksList");
+      const artworkImg = document.getElementById("artworkImg");
+      const artworkFallback = document.getElementById("artworkFallback");
 
       // Waveform
       const waveformBarsWrap = document.getElementById("waveformBarsWrap");
@@ -3462,7 +3452,6 @@
       const waveformPlayhead = document.getElementById("waveformPlayhead");
       const waveformHoverLine = document.getElementById("waveformHoverLine");
       const waveformHoverBadge = document.getElementById("waveformHoverBadge");
-      const waveformZoomBadge = document.getElementById("waveformZoomBadge");
       const timeCurrent = document.getElementById("timeCurrent");
       const timeDuration = document.getElementById("timeDuration");
       const bufferInfo = document.getElementById("bufferInfo");
@@ -3614,7 +3603,18 @@
         }, 300);
       }
 
+      const isMobileScreen =
+        window.innerWidth <= 640 ||
+        /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+      if (isMobileScreen) {
+        audio.volume = 1.0;
+      }
+
       function updateVolumeUI(val, shouldReport = true) {
+        if (isMobileScreen) {
+          audio.volume = 1.0;
+          return;
+        }
         const v = Math.max(0, Math.min(1, parseFloat(val)));
         audio.volume = v;
         if (v > 0) state.lastVolume = v;
@@ -3896,17 +3896,6 @@
 
         waveformBaseLayer.appendChild(fragBase);
         waveformProgressLayer.appendChild(fragProg);
-
-        if (dur > 300) {
-          waveformZoomBadge.style.display = "block";
-          if (isPhone)
-            waveformZoomBadge.textContent = "5:00 window · Drag to scrub";
-          else if (isZoomed)
-            waveformZoomBadge.textContent = `${formatTime(state.zoomWindow)} window · Scroll to zoom`;
-          else waveformZoomBadge.textContent = "Full mix · Scroll to zoom";
-        } else {
-          waveformZoomBadge.style.display = "none";
-        }
 
         updateWaveform();
       }
@@ -4208,15 +4197,19 @@
           : track.year || "Various";
         const album = track.genre ? `${track.genre} (${yr})` : "Torrent Radio";
 
+        const artwork = track.coverUrl
+          ? [{ src: track.coverUrl, sizes: "512x512", type: "image/jpeg" }]
+          : [96, 128, 192, 256, 384, 512].map((s) => ({
+              src: `/api/artwork?size=${s}`,
+              sizes: `${s}x${s}`,
+              type: "image/svg+xml",
+            }));
+
         navigator.mediaSession.metadata = new MediaMetadata({
           title,
           artist,
           album,
-          artwork: [96, 128, 192, 256, 384, 512].map((s) => ({
-            src: `/api/artwork?size=${s}`,
-            sizes: `${s}x${s}`,
-            type: "image/svg+xml",
-          })),
+          artwork,
         });
         navigator.mediaSession.playbackState = state.isPlaying
           ? "playing"
@@ -4356,8 +4349,8 @@
           }
         }
 
-        // Cross-device synced volume
-        if (data.volume !== undefined && data.volume !== null) {
+        // Cross-device synced volume (only on non-mobile devices)
+        if (!isMobileScreen && data.volume !== undefined && data.volume !== null) {
           const sVol = Math.max(0, Math.min(1, parseFloat(data.volume)));
           const isInteractingVolume =
             document.activeElement === volumeSlider ||
@@ -4449,13 +4442,32 @@
           openCurrentMagnetLink.style.display = "none";
         }
 
-        // Auto-update Current Release Tracklist drawer if open
-        if (currentReleaseDrawer.classList.contains("open")) {
-          if (state.drawerTorrentId !== data.dbId) {
-            loadCurrentReleaseTracks();
-          } else {
-            updateCurrentReleaseActiveTrack(data.filename);
+        // Real Album Artwork update
+        if (data.coverUrl) {
+          const targetUrl = data.coverUrl;
+          if (artworkImg && artworkImg.getAttribute("data-loaded-url") !== targetUrl) {
+            artworkImg.setAttribute("data-loaded-url", targetUrl);
+            artworkImg.onload = () => {
+              artworkImg.style.display = "block";
+              if (artworkFallback) artworkFallback.style.display = "none";
+            };
+            artworkImg.onerror = () => {
+              artworkImg.style.display = "none";
+              if (artworkFallback) artworkFallback.style.display = "flex";
+            };
+            artworkImg.src = targetUrl;
           }
+        } else if (artworkImg) {
+          artworkImg.style.display = "none";
+          artworkImg.removeAttribute("data-loaded-url");
+          if (artworkFallback) artworkFallback.style.display = "flex";
+        }
+
+        // Auto-update Current Release Tracklist
+        if (state.drawerTorrentId !== data.dbId) {
+          loadCurrentReleaseTracks();
+        } else {
+          updateCurrentReleaseActiveTrack(data.filename);
         }
 
         // Slot / track change
@@ -4775,7 +4787,7 @@
         } else if (e.key === "b" || e.key === "B") {
           banBtn.click();
         } else if (e.key === "t" || e.key === "T") {
-          toggleCurrentTracksBtn.click();
+          currentReleaseDrawer?.scrollIntoView({ behavior: "smooth", block: "nearest" });
         } else if (e.key === "g" || e.key === "G") {
           activeFilterBadge.click();
         }
@@ -4807,12 +4819,22 @@
 
       // ==================== CURRENT RELEASE TRACKLIST ====================
       async function loadCurrentReleaseTracks(force = false) {
-        if (!currentReleaseDrawer.classList.contains("open") && !force) return;
-        currentTracksList.innerHTML =
-          '<div class="empty-state">Loading release tracklist...</div>';
+        const existingRows = currentTracksList.querySelectorAll(".track-row");
+        if (existingRows.length === 0) {
+          currentTracksList.innerHTML =
+            '<div class="empty-state">Loading release tracklist...</div>';
+        }
         try {
           const res = await apiFetch("/api/current/files");
           const data = await res.json();
+          if (!data || !data.files) return;
+
+          // If torrent hasn't changed and we already have track rows rendered, don't wipe!
+          if (!force && state.drawerTorrentId === data.id && existingRows.length > 0) {
+            updateCurrentReleaseActiveTrack(state.currentTrack?.filename);
+            return;
+          }
+
           state.drawerTorrentId = data.id;
           const files = data.files || [];
 
@@ -4957,19 +4979,6 @@
             }
           });
       }
-
-      toggleCurrentTracksBtn.addEventListener("click", () => {
-        if (currentReleaseDrawer.classList.contains("open")) {
-          currentReleaseDrawer.classList.remove("open");
-        } else {
-          currentReleaseDrawer.classList.add("open");
-          loadCurrentReleaseTracks(true);
-        }
-      });
-
-      closeCurrentDrawerBtn.addEventListener("click", () =>
-        currentReleaseDrawer.classList.remove("open"),
-      );
 
       // ==================== HISTORY ====================
       async function loadHistory() {
