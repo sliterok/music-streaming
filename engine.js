@@ -4,8 +4,8 @@ import path from 'node:path';
 import { statements } from './db.js';
 
 const AUDIO_EXTS = new Set(['.mp3', '.m4a', '.ogg', '.flac', '.opus', '.wav']);
-const MAX_FILE_BYTES = 25 * 1024 * 1024; // 25 MB cap to skip full-album mixes
-const DEAD_TIMEOUT_MS = 20_000;
+const MAX_FILE_BYTES = 500 * 1024 * 1024; // 25 MB cap to skip full-album mixes
+const DEAD_TIMEOUT_MS = 6_000;
 
 export class RadioEngine {
   constructor() {
@@ -101,14 +101,16 @@ export class RadioEngine {
     }
   }
 
-  #loadTorrentTrack(row) {
+  async #loadTorrentTrack(row) {
+    // Remove existing duplicate torrent instance in client if present
+    const existing = await this.client.get(row.magnet);
+    if (existing && !existing.destroyed) {
+      await new Promise((resolve) => existing.destroy({ destroyStore: true }, () => resolve()));
+    }
+
     return new Promise((resolve, reject) => {
       let settled = false;
       let selectedFile = null;
-
-      // Remove existing duplicate torrent instance in client if present
-      const existing = this.client.get(row.magnet);
-      if (existing) existing.destroy({ destroyStore: true });
 
       const torrent = this.client.add(row.magnet, {
         store: MemoryChunkStore,
@@ -119,9 +121,13 @@ export class RadioEngine {
         if (settled) return;
         settled = true;
         clearTimeout(watchdog);
-        torrent.destroy({ destroyStore: true }, () => {
+        if (torrent.destroyed) {
           reject(new Error(reason));
-        });
+        } else {
+          torrent.destroy({ destroyStore: true }, () => {
+            reject(new Error(reason));
+          });
+        }
       };
 
       // Must emit 'ready' AND receive first piece bytes within 20s
@@ -143,6 +149,7 @@ export class RadioEngine {
         });
 
         if (candidates.length === 0) {
+          if(torrent.files) console.log(torrent.files.map(el => [el.path, el.length]))
           return failAndCleanup('No valid audio tracks under 25MB');
         }
 
@@ -180,7 +187,7 @@ export class RadioEngine {
 
   #destroySlot(slot) {
     return new Promise((resolve) => {
-      if (!slot?.torrent) return resolve();
+      if (!slot?.torrent || slot.torrent.destroyed) return resolve();
       slot.torrent.destroy({ destroyStore: true }, () => resolve());
     });
   }
