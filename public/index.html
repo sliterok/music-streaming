@@ -729,6 +729,7 @@
   <div class="nav-tabs">
     <button type="button" class="nav-tab active" data-tab="tabPlayer">📻 Player</button>
     <button type="button" class="nav-tab" data-tab="tabHistory">📜 History <span class="tab-badge" id="historyCountBadge">0</span></button>
+    <button type="button" class="nav-tab" data-tab="tabFavorites">💖 Favorites <span class="tab-badge" id="favoritesCountBadge">0</span></button>
     <button type="button" class="nav-tab" data-tab="tabReleases">🗄️ Releases <span class="tab-badge" id="releasesCountBadge">2.4k</span></button>
     <button type="button" class="nav-tab" data-tab="tabConstructor">🧩 Constructor</button>
   </div>
@@ -835,6 +836,23 @@
       </div>
       <div class="history-list" id="historyList">
         <div class="scroll-loader">Loading history...</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- TAB: FAVORITES -->
+  <div id="tabFavorites" class="tab-content">
+    <div class="card">
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.85rem; flex-wrap: wrap; gap: 0.5rem;">
+        <div style="display: flex; gap: 0.35rem;">
+          <button type="button" class="status-pill active" id="favFilterSongs" data-fav-filter="track">🎵 Liked Songs (<span id="favSongsCount">0</span>)</button>
+          <button type="button" class="status-pill" id="favFilterReleases" data-fav-filter="release">🗄️ Liked Releases (<span id="favReleasesCount">0</span>)</button>
+        </div>
+        <button type="button" id="refreshFavoritesBtn" class="small">🔄 Refresh</button>
+      </div>
+
+      <div class="history-list" id="favoritesList">
+        <div class="scroll-loader">Loading favorites...</div>
       </div>
     </div>
   </div>
@@ -1021,7 +1039,28 @@
     const authModalBody = document.getElementById('authModalBody');
     const authHeaderArea = document.getElementById('authHeaderArea');
 
-    // SoundCloud Dual-Layer Waveform (Pixel-Perfect Alignment + Live FFT)
+    const favoritesCountBadge = document.getElementById('favoritesCountBadge');
+    const favSongsCount = document.getElementById('favSongsCount');
+    const favReleasesCount = document.getElementById('favReleasesCount');
+    const favoritesList = document.getElementById('favoritesList');
+    const favFilterSongs = document.getElementById('favFilterSongs');
+    const favFilterReleases = document.getElementById('favFilterReleases');
+    const refreshFavoritesBtn = document.getElementById('refreshFavoritesBtn');
+
+    // Helper: Authenticated fetch wrapper passing x-user-id
+    function getUserId() {
+      return state.user?.id || localStorage.getItem('radio_user_id') || 1;
+    }
+
+    function apiFetch(url, options = {}) {
+      const headers = Object.assign({}, options.headers || {});
+      if (!headers['x-user-id']) {
+        headers['x-user-id'] = getUserId();
+      }
+      return fetch(url, { ...options, headers });
+    }
+
+    // SoundCloud Dual-Layer Waveform (Pixel-Perfect Alignment + Audio Dynamics Profile)
     const BAR_COUNT = 54;
     const waveformBarsWrap = document.getElementById('waveformBarsWrap');
     const waveformBaseLayer = document.getElementById('waveformBaseLayer');
@@ -1033,133 +1072,21 @@
     const timeDuration = document.getElementById('timeDuration');
     const bufferInfo = document.getElementById('bufferInfo');
 
-    const defaultHeights = new Float32Array(BAR_COUNT);
-    const currentBarHeights = new Float32Array(BAR_COUNT);
     const baseBars = [];
     const progressBars = [];
     for (let i = 0; i < BAR_COUNT; i++) {
-      const h = Math.floor(14 + 32 * Math.abs(Math.sin((i / BAR_COUNT) * Math.PI * 3.2 + Math.sin(i * 0.75))));
-      defaultHeights[i] = h;
-      currentBarHeights[i] = h;
-
       const barBase = document.createElement('div');
       barBase.className = 'waveform-bar';
-      barBase.style.height = `${h}px`;
+      barBase.style.height = '24px';
       waveformBaseLayer.appendChild(barBase);
       baseBars.push(barBase);
 
       const barProg = document.createElement('div');
       barProg.className = 'waveform-bar';
-      barProg.style.height = `${h}px`;
+      barProg.style.height = '24px';
       waveformProgressLayer.appendChild(barProg);
       progressBars.push(barProg);
     }
-
-    // Web Audio API Live FFT Visualizer
-    let audioCtx = null;
-    let analyser = null;
-    let audioSourceNode = null;
-    let freqData = null;
-    let isAudioCtxInited = false;
-    let fftAnimationId = null;
-
-    function initAudioContext() {
-      if (isAudioCtxInited) {
-        if (audioCtx && audioCtx.state === 'suspended') {
-          audioCtx.resume().catch(() => {});
-        }
-        return;
-      }
-
-      try {
-        const AudioCtx = window.AudioContext || window.webkitAudioContext;
-        if (!AudioCtx) {
-          console.warn('Web Audio API not supported by browser.');
-          return;
-        }
-        audioCtx = new AudioCtx();
-        analyser = audioCtx.createAnalyser();
-        analyser.fftSize = 256; // 128 frequency bins
-        analyser.smoothingTimeConstant = 0.75;
-        freqData = new Uint8Array(analyser.frequencyBinCount);
-
-        audioSourceNode = audioCtx.createMediaElementSource(audio);
-        audioSourceNode.connect(analyser);
-        analyser.connect(audioCtx.destination);
-        isAudioCtxInited = true;
-
-        if (audioCtx.state === 'suspended') {
-          audioCtx.resume().catch(() => {});
-        }
-        startFFTLoop();
-      } catch (err) {
-        console.warn('Web Audio API initialization error:', err);
-      }
-    }
-
-    function startFFTLoop() {
-      if (fftAnimationId) return;
-
-      function renderFFTFrame() {
-        fftAnimationId = requestAnimationFrame(renderFFTFrame);
-
-        if (analyser && !audio.paused && audioCtx && audioCtx.state === 'running') {
-          analyser.getByteFrequencyData(freqData);
-
-          // Check if audio has energy
-          let totalEnergy = 0;
-          for (let k = 0; k < 32; k++) totalEnergy += freqData[k];
-
-          if (totalEnergy > 0) {
-            for (let i = 0; i < BAR_COUNT; i++) {
-              // Human audio frequency mapping: power scale mapping 54 bars across bins
-              const binIndex = Math.min(125, Math.floor(Math.pow(i / (BAR_COUNT - 1), 1.42) * 110) + 1);
-              const b0 = Math.max(0, binIndex - 1);
-              const b1 = binIndex;
-              const b2 = Math.min(127, binIndex + 1);
-              const rawVal = (freqData[b0] + freqData[b1] * 2 + freqData[b2]) / 4;
-
-              // Treble boost to compensate for music rolloff
-              const boost = 1.0 + (i / BAR_COUNT) * 0.85;
-              const scaledVal = Math.min(255, rawVal * boost);
-              const targetH = Math.max(6, Math.min(50, Math.floor((scaledVal / 255) * 44 + 6)));
-
-              // Attack vs Decay smoothing
-              if (targetH > currentBarHeights[i]) {
-                currentBarHeights[i] = currentBarHeights[i] * 0.22 + targetH * 0.78; // Fast rise
-              } else {
-                currentBarHeights[i] = currentBarHeights[i] * 0.76 + targetH * 0.24; // Smooth fall
-              }
-
-              const hStr = `${Math.round(currentBarHeights[i])}px`;
-              baseBars[i].style.height = hStr;
-              progressBars[i].style.height = hStr;
-            }
-            return;
-          }
-        }
-
-        // Resting decay when paused or silent
-        for (let i = 0; i < BAR_COUNT; i++) {
-          const defH = defaultHeights[i] || 16;
-          if (Math.abs(currentBarHeights[i] - defH) > 0.4) {
-            currentBarHeights[i] = currentBarHeights[i] * 0.88 + defH * 0.12;
-            const hStr = `${Math.round(currentBarHeights[i])}px`;
-            baseBars[i].style.height = hStr;
-            progressBars[i].style.height = hStr;
-          }
-        }
-      }
-
-      fftAnimationId = requestAnimationFrame(renderFFTFrame);
-    }
-
-    // Auto-initialize AudioContext on any user gesture
-    ['click', 'touchstart', 'keydown'].forEach((evt) => {
-      window.addEventListener(evt, () => {
-        initAudioContext();
-      }, { passive: true });
-    });
 
     // Helper: Copy Magnet Link with visual feedback
     async function copyMagnetLink(magnetStr, btnEl) {
@@ -1190,14 +1117,37 @@
       }
     }
 
+    // SoundCloud styled realistic waveform profile
     function generateWaveformForTrack(seedStr) {
-      let seed = 0;
+      let seed = 5381;
       for (let i = 0; i < (seedStr || '').length; i++) {
-        seed = (seed * 31 + seedStr.charCodeAt(i)) >>> 0;
+        seed = ((seed << 5) + seed + seedStr.charCodeAt(i)) >>> 0;
       }
+
       for (let i = 0; i < BAR_COUNT; i++) {
-        const pseudo = Math.abs(Math.sin(seed + i * 0.45));
-        defaultHeights[i] = Math.floor(12 + 28 * pseudo);
+        const t = i / (BAR_COUNT - 1);
+        let envelope = 0.5;
+        if (t < 0.15) {
+          envelope = 0.3 + (t / 0.15) * 0.35;
+        } else if (t < 0.45) {
+          envelope = 0.65 + 0.3 * Math.sin((t - 0.15) * Math.PI * 3.3);
+        } else if (t < 0.60) {
+          envelope = 0.45 + 0.25 * Math.sin((t - 0.45) * Math.PI * 3.3);
+        } else if (t < 0.88) {
+          envelope = 0.75 + 0.25 * Math.abs(Math.sin((t - 0.60) * Math.PI * 4));
+        } else {
+          envelope = 0.65 * (1 - (t - 0.88) / 0.12);
+        }
+
+        const pseudo1 = Math.abs(Math.sin(seed * (i + 1) * 0.137));
+        const pseudo2 = Math.abs(Math.cos((seed + i * 17) * 0.253));
+        const variation = 0.55 * pseudo1 + 0.45 * pseudo2;
+
+        const combined = Math.max(0.12, Math.min(1.0, envelope * 0.65 + variation * 0.45));
+        const h = Math.round(6 + 44 * combined);
+
+        baseBars[i].style.height = `${h}px`;
+        progressBars[i].style.height = `${h}px`;
       }
     }
 
@@ -1262,6 +1212,8 @@
 
     audio.addEventListener('timeupdate', updateWaveform);
     audio.addEventListener('progress', updateWaveform);
+    let isChangingTrack = false;
+
     audio.addEventListener('durationchange', updateWaveform);
     audio.addEventListener('waiting', () => {
       swarmDot.className = 'status-dot buffering';
@@ -1274,10 +1226,14 @@
       playBtn.textContent = '⏸ Pause';
     });
     audio.addEventListener('pause', () => {
+      if (isChangingTrack) return;
+      if (audio.ended || (audio.duration && audio.currentTime >= audio.duration - 0.5)) return;
       state.isPlaying = false;
       playBtn.textContent = '▶ Play';
     });
     audio.addEventListener('ended', async () => {
+      state.isPlaying = true;
+      playBtn.textContent = '⏸ Pause';
       await skipTrack(false);
     });
 
@@ -1360,16 +1316,27 @@
       if (data.slotId && data.slotId !== state.currentSlotId) {
         state.currentSlotId = data.slotId;
         generateWaveformForTrack(data.filename || data.title);
+        const wasPlaying = state.isPlaying;
+        isChangingTrack = true;
         audio.src = `/api/stream?slotId=${data.slotId}&t=${Date.now()}`;
-        if (state.isPlaying) {
-          audio.play().catch(() => {});
+        if (wasPlaying) {
+          state.isPlaying = true;
+          playBtn.textContent = '⏸ Pause';
+          audio.play().then(() => {
+            isChangingTrack = false;
+          }).catch((err) => {
+            console.warn('Playback resume error:', err);
+            isChangingTrack = false;
+          });
+        } else {
+          isChangingTrack = false;
         }
       }
     }
 
     async function pollStatus() {
       try {
-        const res = await fetch('/api/status');
+        const res = await apiFetch('/api/status');
         if (res.ok) {
           const data = await res.json();
           syncStatus(data);
@@ -1383,11 +1350,6 @@
 
     // Playback Controls
     playBtn.addEventListener('click', () => {
-      initAudioContext();
-      if (audioCtx && audioCtx.state === 'suspended') {
-        audioCtx.resume();
-      }
-
       if (!audio.src || audio.src === window.location.href) {
         audio.src = `/api/stream?t=${Date.now()}`;
       }
@@ -1411,7 +1373,7 @@
         swarmDot.className = 'status-dot buffering';
 
         const endpoint = ban ? '/api/ban' : '/api/skip';
-        const res = await fetch(endpoint, { method: 'POST' });
+        const res = await apiFetch(endpoint, { method: 'POST' });
         const data = await res.json();
         syncStatus(data);
         loadHistory();
@@ -1429,7 +1391,7 @@
 
     prevBtn.addEventListener('click', async () => {
       try {
-        const res = await fetch('/api/prev', { method: 'POST' });
+        const res = await apiFetch('/api/prev', { method: 'POST' });
         if (!res.ok) {
           const errData = await res.json();
           alert(errData.error || 'Cannot play previous track');
@@ -1445,7 +1407,7 @@
 
     pinBtn.addEventListener('click', async () => {
       try {
-        const res = await fetch('/api/pin', {
+        const res = await apiFetch('/api/pin', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ torrentId: state.currentTrack?.dbId })
@@ -1459,7 +1421,7 @@
 
     favSongBtn.addEventListener('click', async () => {
       try {
-        const res = await fetch('/api/user/favorites/track', {
+        const res = await apiFetch('/api/user/favorites/track', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -1474,6 +1436,10 @@
         const data = await res.json();
         favSongBtn.classList.toggle('active', data.isFavorite === 1);
         favSongBtn.textContent = data.isFavorite === 1 ? '♥ Song' : '♡ Song';
+        if (state.currentTrack) {
+          state.currentTrack.isTrackFavorite = (data.isFavorite === 1);
+        }
+        loadFavorites();
       } catch (e) {
         console.error('Fav song error', e);
       }
@@ -1481,7 +1447,7 @@
 
     favReleaseBtn.addEventListener('click', async () => {
       try {
-        const res = await fetch('/api/user/favorites/release', {
+        const res = await apiFetch('/api/user/favorites/release', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ id: state.currentTrack?.dbId })
@@ -1489,20 +1455,24 @@
         const data = await res.json();
         favReleaseBtn.classList.toggle('active', data.isFavorite === 1);
         favReleaseBtn.textContent = data.isFavorite === 1 ? '♥ Release' : '♡ Release';
+        if (state.currentTrack) {
+          state.currentTrack.isReleaseFavorite = (data.isFavorite === 1);
+        }
         loadReleaseCounts();
+        loadFavorites();
       } catch (e) {
         console.error('Fav release error', e);
       }
     });
 
-    // Play Specific Track (History / Release Manager / Current Release Drawer)
+    // Play Specific Track (History / Release Manager / Current Release Drawer / Favorites)
     async function playSpecificTrack(torrentId, filename = null, pin = false) {
       try {
         trackTitle.textContent = 'Loading selected track...';
         swarmStatusText.textContent = 'Buffering...';
         swarmDot.className = 'status-dot buffering';
 
-        const res = await fetch('/api/play', {
+        const res = await apiFetch('/api/play', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ torrentId, filename, pin })
@@ -1524,7 +1494,7 @@
       currentReleaseDrawer.style.display = 'block';
       currentTracksList.innerHTML = '<div class="scroll-loader">Loading tracklist...</div>';
       try {
-        const res = await fetch('/api/current/files');
+        const res = await apiFetch('/api/current/files');
         const data = await res.json();
         const files = data.files || [];
 
@@ -1587,6 +1557,7 @@
         document.getElementById(targetId).classList.add('active');
 
         if (targetId === 'tabHistory') loadHistory();
+        if (targetId === 'tabFavorites') loadFavorites();
         if (targetId === 'tabReleases') loadReleases(true);
       });
     });
@@ -1595,7 +1566,7 @@
     async function loadHistory() {
       const container = document.getElementById('historyList');
       try {
-        const res = await fetch('/api/user/history?limit=60');
+        const res = await apiFetch('/api/user/history?limit=60');
         const data = await res.json();
         const items = data.history || [];
         document.getElementById('historyCountBadge').textContent = items.length;
@@ -1654,6 +1625,161 @@
       }
     }
 
+    // Favorites Logic (Songs & Releases)
+    let currentFavFilter = 'track'; // 'track' or 'release'
+    let cachedFavorites = [];
+
+    async function loadFavorites() {
+      const container = document.getElementById('favoritesList');
+      try {
+        const res = await apiFetch('/api/user/favorites');
+        const data = await res.json();
+        cachedFavorites = data.favorites || [];
+
+        const trackFavs = cachedFavorites.filter(f => f.type === 'track');
+        const relFavs = cachedFavorites.filter(f => f.type === 'release');
+
+        document.getElementById('favoritesCountBadge').textContent = cachedFavorites.length;
+        document.getElementById('favSongsCount').textContent = trackFavs.length;
+        document.getElementById('favReleasesCount').textContent = relFavs.length;
+
+        renderFavoritesList();
+      } catch (e) {
+        console.error('Failed to load favorites', e);
+        if (container) container.innerHTML = '<div class="scroll-loader">Failed to load favorites</div>';
+      }
+    }
+
+    function renderFavoritesList() {
+      const container = document.getElementById('favoritesList');
+      if (!container) return;
+      const filtered = cachedFavorites.filter(f => f.type === currentFavFilter);
+
+      if (filtered.length === 0) {
+        container.innerHTML = `<div class="scroll-loader">No favorite ${currentFavFilter === 'track' ? 'songs' : 'releases'} added yet</div>`;
+        return;
+      }
+
+      container.innerHTML = '';
+      for (const item of filtered) {
+        const div = document.createElement('div');
+        div.className = 'history-item';
+
+        const yr = item.year_start ? (item.year_start === item.year_end ? item.year_start : `${item.year_start}–${item.year_end}`) : '—';
+        const timeAgo = formatTimeAgo(item.created_at);
+
+        if (item.type === 'track') {
+          div.innerHTML = `
+            <div class="history-row">
+              <div class="history-info">
+                <div class="history-title" title="${item.title}">${item.filename || item.title}</div>
+                <div class="history-sub">Album: <strong>${item.title || item.release_title || '—'}</strong> • ${item.genre || 'Various'} • ${yr} • Liked ${timeAgo}</div>
+              </div>
+              <div class="history-actions">
+                <button type="button" class="small primary btn-fav-play" title="Play this song">▶ Play</button>
+                <button type="button" class="small btn-fav-pin" title="Pin this release">📌 Pin</button>
+                ${item.magnet ? `<button type="button" class="small btn-magnet btn-fav-magnet" title="Copy release magnet link">🧲 Magnet</button>` : ''}
+                ${item.magnet ? `<a class="small-link-btn" href="${item.magnet}" target="_blank" title="Open magnet in client">↗</a>` : ''}
+                <button type="button" class="small ban btn-fav-remove" title="Remove from favorites">💔 Unlike</button>
+              </div>
+            </div>
+          `;
+
+          div.querySelector('.btn-fav-play').addEventListener('click', () => {
+            playSpecificTrack(item.torrent_id, item.filename);
+            document.querySelector('[data-tab="tabPlayer"]').click();
+          });
+          div.querySelector('.btn-fav-pin').addEventListener('click', () => {
+            playSpecificTrack(item.torrent_id, item.filename, true);
+            document.querySelector('[data-tab="tabPlayer"]').click();
+          });
+          const magBtn = div.querySelector('.btn-fav-magnet');
+          if (magBtn) {
+            magBtn.addEventListener('click', () => copyMagnetLink(item.magnet, magBtn));
+          }
+          div.querySelector('.btn-fav-remove').addEventListener('click', async () => {
+            await apiFetch('/api/user/favorites/track', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                title: item.title,
+                filename: item.filename,
+                torrent_id: item.torrent_id
+              })
+            });
+            if (state.currentTrack?.filename === item.filename) {
+              favSongBtn.classList.remove('active');
+              favSongBtn.textContent = '♡ Song';
+              if (state.currentTrack) state.currentTrack.isTrackFavorite = false;
+            }
+            loadFavorites();
+          });
+        } else {
+          // Release
+          div.innerHTML = `
+            <div class="history-row">
+              <div class="history-info">
+                <div class="history-title" title="${item.title}">${item.title}</div>
+                <div class="history-sub">${item.genre || 'Various'} • ${yr} • Liked ${timeAgo}</div>
+              </div>
+              <div class="history-actions">
+                <button type="button" class="small primary btn-fav-play" title="Play release">▶ Play</button>
+                <button type="button" class="small btn-fav-pin" title="Pin release">📌 Pin</button>
+                ${item.magnet ? `<button type="button" class="small btn-magnet btn-fav-magnet" title="Copy release magnet link">🧲 Magnet</button>` : ''}
+                ${item.magnet ? `<a class="small-link-btn" href="${item.magnet}" target="_blank" title="Open magnet in client">↗</a>` : ''}
+                <button type="button" class="small ban btn-fav-remove" title="Remove from favorites">💔 Unlike</button>
+              </div>
+            </div>
+          `;
+
+          div.querySelector('.btn-fav-play').addEventListener('click', () => {
+            playSpecificTrack(item.torrent_id);
+            document.querySelector('[data-tab="tabPlayer"]').click();
+          });
+          div.querySelector('.btn-fav-pin').addEventListener('click', () => {
+            playSpecificTrack(item.torrent_id, null, true);
+            document.querySelector('[data-tab="tabPlayer"]').click();
+          });
+          const magBtn = div.querySelector('.btn-fav-magnet');
+          if (magBtn) {
+            magBtn.addEventListener('click', () => copyMagnetLink(item.magnet, magBtn));
+          }
+          div.querySelector('.btn-fav-remove').addEventListener('click', async () => {
+            await apiFetch('/api/user/favorites/release', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ id: item.torrent_id })
+            });
+            if (state.currentTrack?.dbId === item.torrent_id) {
+              favReleaseBtn.classList.remove('active');
+              favReleaseBtn.textContent = '♡ Release';
+              if (state.currentTrack) state.currentTrack.isReleaseFavorite = false;
+            }
+            loadFavorites();
+            loadReleaseCounts();
+          });
+        }
+
+        container.appendChild(div);
+      }
+    }
+
+    favFilterSongs.addEventListener('click', () => {
+      currentFavFilter = 'track';
+      favFilterSongs.classList.add('active');
+      favFilterReleases.classList.remove('active');
+      renderFavoritesList();
+    });
+
+    favFilterReleases.addEventListener('click', () => {
+      currentFavFilter = 'release';
+      favFilterReleases.classList.add('active');
+      favFilterSongs.classList.remove('active');
+      renderFavoritesList();
+    });
+
+    refreshFavoritesBtn.addEventListener('click', loadFavorites);
+
     function goToReleaseInManager(torrentId, title) {
       document.querySelectorAll('.nav-tab').forEach((t) => t.classList.remove('active'));
       document.querySelectorAll('.tab-content').forEach((c) => c.classList.remove('active'));
@@ -1684,7 +1810,7 @@
 
     async function loadReleaseCounts() {
       try {
-        const res = await fetch('/api/releases/counts');
+        const res = await apiFetch('/api/releases/counts');
         const counts = await res.json();
         document.getElementById('countAll').textContent = counts.total.toLocaleString();
         document.getElementById('countActive').textContent = counts.active.toLocaleString();
@@ -1718,7 +1844,7 @@
       });
 
       try {
-        const res = await fetch(`/api/releases?${params}`);
+        const res = await apiFetch(`/api/releases?${params}`);
         const data = await res.json();
         state.releases.totalPages = data.totalPages;
 
@@ -1783,7 +1909,7 @@
         document.querySelector('[data-tab="tabPlayer"]').click();
       });
       card.querySelector('.btn-rel-fav').addEventListener('click', async (e) => {
-        const res = await fetch('/api/user/favorites/release', {
+        const res = await apiFetch('/api/user/favorites/release', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ id: r.id })
@@ -1791,7 +1917,13 @@
         const d = await res.json();
         e.target.classList.toggle('active', d.isFavorite === 1);
         e.target.textContent = d.isFavorite === 1 ? '♥' : '♡';
+        if (state.currentTrack?.dbId === r.id) {
+          favReleaseBtn.classList.toggle('active', d.isFavorite === 1);
+          favReleaseBtn.textContent = d.isFavorite === 1 ? '♥ Release' : '♡ Release';
+          if (state.currentTrack) state.currentTrack.isReleaseFavorite = (d.isFavorite === 1);
+        }
         loadReleaseCounts();
+        loadFavorites();
       });
 
       // Expandable individual tracks list
@@ -2112,13 +2244,13 @@
     applyConstructorBtn.addEventListener('click', async () => {
       applyConstructorBtn.disabled = true;
       try {
-        await fetch('/api/user/settings', {
+        await apiFetch('/api/user/settings', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ filter_json: state.constructor })
         });
 
-        const res = await fetch('/api/filter', {
+        const res = await apiFetch('/api/filter', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -2144,6 +2276,11 @@
         if (res.ok) {
           const data = await res.json();
           state.user = data.user || null;
+          if (state.user?.id) {
+            localStorage.setItem('radio_user_id', state.user.id);
+          } else {
+            localStorage.removeItem('radio_user_id');
+          }
           updateAuthHeader();
         }
       } catch (e) {
@@ -2270,10 +2407,15 @@
               const d = await res.json();
               if (d.success) {
                 state.user = d.user;
+                if (d.user?.id) {
+                  localStorage.setItem('radio_user_id', d.user.id);
+                }
                 authModal.classList.remove('open');
                 updateAuthHeader();
                 loadHistory();
+                loadFavorites();
                 loadReleaseCounts();
+                pollStatus();
                 alert(`Signed in as GitHub user: ${d.user.display_name}! Multi-device sync is active.`);
               }
             } catch (e) {
@@ -2305,10 +2447,13 @@
       try {
         await fetch('/api/auth/logout', { method: 'POST' });
         state.user = null;
+        localStorage.removeItem('radio_user_id');
         updateAuthHeader();
         authModal.classList.remove('open');
         loadHistory();
+        loadFavorites();
         loadReleaseCounts();
+        pollStatus();
       } catch (e) {
         console.error('Logout error', e);
       }
@@ -2342,6 +2487,7 @@
       try {
         checkUrlAuthParams();
         await fetchCurrentUser();
+        loadFavorites();
 
         const res = await fetch('/api/filters');
         const data = await res.json();
@@ -2349,7 +2495,7 @@
         state.availableYears = data.years || [];
 
         // Fetch user settings across devices
-        const userRes = await fetch('/api/user/settings');
+        const userRes = await apiFetch('/api/user/settings');
         const userSettings = await userRes.json();
         if (userSettings?.filter_json) {
           try {

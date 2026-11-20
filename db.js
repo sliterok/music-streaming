@@ -459,23 +459,23 @@ export const statements = {
     status = 'all',
     sortBy = 'title',
     order = 'asc'
-  } = {}) {
+  } = {}, userId = 1) {
     const cleanPage = Math.max(1, parseInt(page, 10) || 1);
     const cleanLimit = Math.min(100, Math.max(10, parseInt(limit, 10) || 30));
     const offset = (cleanPage - 1) * cleanLimit;
 
     const whereClauses = ['1=1'];
-    const params = { limit: cleanLimit, offset };
+    const params = { limit: cleanLimit, offset, userId };
 
     if (status === 'favorites') {
-      whereClauses.push('is_favorite = 1');
+      whereClauses.push('f.id IS NOT NULL');
     } else if (status && status !== 'all') {
-      whereClauses.push('status = @status');
+      whereClauses.push('t.status = @status');
       params.status = status;
     }
 
     if (search && search.trim()) {
-      whereClauses.push('(lower(title) LIKE @search OR lower(genre) LIKE @search)');
+      whereClauses.push('(lower(t.title) LIKE @search OR lower(t.genre) LIKE @search)');
       params.search = `%${search.trim().toLowerCase()}%`;
     }
 
@@ -483,21 +483,28 @@ export const statements = {
 
     // Safe sort column mapping
     const sortColMap = {
-      title: 'title',
-      year: 'COALESCE(year_start, year, 0)',
-      last_played: 'last_played',
-      status: 'status',
-      id: 'id'
+      title: 't.title',
+      year: 'COALESCE(t.year_start, t.year, 0)',
+      last_played: 't.last_played',
+      status: 't.status',
+      id: 't.id'
     };
-    const sortCol = sortColMap[sortBy] || 'title';
+    const sortCol = sortColMap[sortBy] || 't.title';
     const sortDir = String(order).toUpperCase() === 'DESC' ? 'DESC' : 'ASC';
 
-    const countRow = db.prepare(`SELECT COUNT(*) AS total FROM torrents WHERE ${whereSQL}`).get(params);
+    const countRow = db.prepare(`
+      SELECT COUNT(*) AS total
+      FROM torrents t
+      LEFT JOIN favorites f ON f.torrent_id = t.id AND f.type = 'release' AND f.user_id = @userId
+      WHERE ${whereSQL}
+    `).get(params);
     const total = countRow ? countRow.total : 0;
 
     const query = `
-      SELECT id, title, magnet, genre, year, year_start, year_end, status, last_played, is_favorite
-      FROM torrents
+      SELECT t.id, t.title, t.magnet, t.genre, t.year, t.year_start, t.year_end, t.status, t.last_played,
+             CASE WHEN f.id IS NOT NULL THEN 1 ELSE 0 END AS is_favorite
+      FROM torrents t
+      LEFT JOIN favorites f ON f.torrent_id = t.id AND f.type = 'release' AND f.user_id = @userId
       WHERE ${whereSQL}
       ORDER BY ${sortCol} ${sortDir}
       LIMIT @limit OFFSET @offset
@@ -512,17 +519,27 @@ export const statements = {
       totalPages: Math.ceil(total / cleanLimit)
     };
   },
-  getReleaseCounts() {
+  getReleaseCounts(userId = 1) {
     const row = db.prepare(`
       SELECT
         COUNT(*) AS total,
         SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) AS active,
         SUM(CASE WHEN status = 'banned' THEN 1 ELSE 0 END) AS banned,
-        SUM(CASE WHEN status = 'dead' THEN 1 ELSE 0 END) AS dead,
-        SUM(CASE WHEN is_favorite = 1 THEN 1 ELSE 0 END) AS favorites
+        SUM(CASE WHEN status = 'dead' THEN 1 ELSE 0 END) AS dead
       FROM torrents
     `).get();
-    return row || { total: 0, active: 0, banned: 0, dead: 0, favorites: 0 };
+    const favRow = db.prepare(`
+      SELECT COUNT(*) AS favorites
+      FROM favorites
+      WHERE user_id = ? AND type = 'release'
+    `).get(userId);
+    return {
+      total: row?.total || 0,
+      active: row?.active || 0,
+      banned: row?.banned || 0,
+      dead: row?.dead || 0,
+      favorites: favRow?.favorites || 0
+    };
   },
   // Multi-Device User Persistence & OAuth
   getUser(id = 1) {
@@ -591,7 +608,7 @@ export const statements = {
   },
   getUserFavorites(userId = 1) {
     return db.prepare(`
-      SELECT f.*, t.magnet
+      SELECT f.*, t.magnet, t.title AS release_title
       FROM favorites f
       LEFT JOIN torrents t ON t.id = f.torrent_id
       WHERE f.user_id = ?
@@ -627,7 +644,7 @@ export const statements = {
     });
   },
   toggleFavoriteRelease(id, userId = 1) {
-    const existing = db.prepare('SELECT id FROM favorites WHERE user_id = ? AND type = "release" AND torrent_id = ?').get(userId, id);
+    const existing = db.prepare("SELECT id FROM favorites WHERE user_id = ? AND type = 'release' AND torrent_id = ?").get(userId, id);
     if (existing) {
       db.prepare('DELETE FROM favorites WHERE id = ?').run(existing.id);
       db.prepare('UPDATE torrents SET is_favorite = 0 WHERE id = ?').run(id);
@@ -641,6 +658,13 @@ export const statements = {
       db.prepare('UPDATE torrents SET is_favorite = 1 WHERE id = ?').run(id);
       return 1;
     }
+  },
+  isReleaseFavorite(torrentId, userId = 1) {
+    if (!torrentId) return false;
+    const row = db
+      .prepare("SELECT 1 FROM favorites WHERE user_id = ? AND type = 'release' AND torrent_id = ?")
+      .get(userId, torrentId);
+    return Boolean(row);
   },
   toggleFavoriteTrack({ title, filename, genre = null, year_start = null, year_end = null, torrent_id = null }, userId = 1) {
     const existing = db

@@ -32,8 +32,19 @@ let APP_URL = process.env.APP_URL || '';
 const app = express();
 const engine = new RadioEngine();
 
+app.set('trust proxy', true);
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
+
+function getAppBaseUrl(req) {
+  const envUrl = process.env.APP_URL || APP_URL;
+  if (envUrl && envUrl.trim()) {
+    return envUrl.trim().replace(/\/+$/, '');
+  }
+  const proto = req.headers['x-forwarded-proto'] || req.protocol || 'http';
+  const host = req.headers['x-forwarded-host'] || req.get('host');
+  return `${proto}://${host}`;
+}
 
 // Middleware: extract authenticated user (OAuth-ready, defaults to user 1)
 // Cookie helper
@@ -46,19 +57,18 @@ function getCookie(req, name) {
 
 // Global CORS & Auth Middleware
 app.use((req, res, next) => {
-  const userIdHeader = req.headers['x-user-id'];
-  req.userId = userIdHeader ? parseInt(userIdHeader, 10) || 1 : 1;
+  const headerUser = req.headers['x-user-id'];
+  const cookieUser = getCookie(req, 'radio_user_id');
+  const queryUser = req.query.user_id;
+  const rawId = headerUser || cookieUser || queryUser;
+  req.userId = rawId ? parseInt(rawId, 10) || 1 : 1;
+
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Range, x-user-id');
   res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Content-Length, Accept-Ranges');
   if (req.method === 'OPTIONS') return res.sendStatus(200);
 
-  const headerUser = req.headers['x-user-id'];
-  const cookieUser = getCookie(req, 'radio_user_id');
-  const queryUser = req.query.user_id;
-  const rawId = headerUser || cookieUser || queryUser;
-  req.userId = rawId ? parseInt(rawId, 10) || 1 : 1;
   next();
 });
 
@@ -69,7 +79,7 @@ app.get('/auth/github', (req, res) => {
     return res.redirect('/?auth_modal=setup');
   }
   const state = Math.random().toString(36).substring(2);
-  const redirectUri = `${APP_URL}/auth`;
+  const redirectUri = `${getAppBaseUrl(req)}/auth`;
   const authUrl = `https://github.com/login/oauth/authorize?client_id=${GITHUB_CLIENT_ID}&redirect_uri=${encodeURIComponent(redirectUri)}&scope=user:email&state=${state}`;
   res.redirect(authUrl);
 });
@@ -87,7 +97,7 @@ app.get('/auth', async (req, res) => {
   }
 
   try {
-    const redirectUri = `${APP_URL}/auth`;
+    const redirectUri = `${getAppBaseUrl(req)}/auth`;
     const tokenRes = await fetch('https://github.com/login/oauth/access_token', {
       method: 'POST',
       headers: {
@@ -156,7 +166,7 @@ app.get('/api/auth/config', (req, res) => {
   res.json({
     isConfigured: Boolean(GITHUB_CLIENT_ID && GITHUB_CLIENT_SECRET),
     clientId: GITHUB_CLIENT_ID ? GITHUB_CLIENT_ID.slice(0, 8) + '...' : null,
-    redirectUri: `${APP_URL}/auth`
+    redirectUri: `${getAppBaseUrl(req)}/auth`
   });
 });
 
@@ -263,14 +273,14 @@ app.get('/api/stream', (req, res) => {
 
 // Engine Status
 app.get('/api/status', (req, res) => {
-  res.json(engine.getStatus());
+  res.json(engine.getStatus(req.userId));
 });
 
 // Engine Playback Controls
 app.post('/api/skip', async (req, res) => {
   try {
-    const status = await engine.skip(false);
-    res.json(status);
+    await engine.skip(false);
+    res.json(engine.getStatus(req.userId));
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -278,8 +288,8 @@ app.post('/api/skip', async (req, res) => {
 
 app.post('/api/prev', async (req, res) => {
   try {
-    const status = await engine.prev();
-    res.json(status);
+    await engine.prev();
+    res.json(engine.getStatus(req.userId));
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -287,8 +297,8 @@ app.post('/api/prev', async (req, res) => {
 
 app.post('/api/ban', async (req, res) => {
   try {
-    const status = await engine.skip(true);
-    res.json(status);
+    await engine.skip(true);
+    res.json(engine.getStatus(req.userId));
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -297,8 +307,8 @@ app.post('/api/ban', async (req, res) => {
 app.post('/api/pin', (req, res) => {
   try {
     const { torrentId } = req.body || {};
-    const status = engine.togglePinRelease(torrentId ? parseInt(torrentId, 10) : null);
-    res.json(status);
+    engine.togglePinRelease(torrentId ? parseInt(torrentId, 10) : null);
+    res.json(engine.getStatus(req.userId));
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -308,12 +318,12 @@ app.post('/api/play', async (req, res) => {
   try {
     const { torrentId, filename, pin } = req.body || {};
     if (!torrentId) return res.status(400).json({ error: 'Missing torrentId' });
-    const status = await engine.playSpecificTrack({
+    await engine.playSpecificTrack({
       torrentId: parseInt(torrentId, 10),
       filename,
       pin: Boolean(pin)
     });
-    res.json(status);
+    res.json(engine.getStatus(req.userId));
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -387,7 +397,7 @@ app.post('/api/filter/count', (req, res) => {
 app.post('/api/filter', async (req, res) => {
   try {
     const { genreConstructor, genres, genre, genreMode, yearFrom, yearTo, year } = req.body || {};
-    const status = await engine.setFilter({
+    await engine.setFilter({
       genreConstructor,
       genres,
       genre,
@@ -396,7 +406,7 @@ app.post('/api/filter', async (req, res) => {
       yearTo,
       year
     });
-    res.json(status);
+    res.json(engine.getStatus(req.userId));
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -507,7 +517,7 @@ app.get('/api/releases', (req, res) => {
       status,
       sortBy,
       order
-    });
+    }, req.userId);
     res.json(result);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -516,7 +526,7 @@ app.get('/api/releases', (req, res) => {
 
 app.get('/api/releases/counts', (req, res) => {
   try {
-    const counts = statements.getReleaseCounts();
+    const counts = statements.getReleaseCounts(req.userId);
     res.json(counts);
   } catch (err) {
     res.status(500).json({ error: err.message });

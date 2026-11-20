@@ -411,14 +411,14 @@ export class RadioEngine {
     });
   }
 
-  getStatus() {
+  getStatus(userId = 1) {
     const slot = this.currentSlot;
     const isReleaseFav = slot?.dbId
-      ? Boolean(statements.getTorrentById.get(slot.dbId)?.is_favorite)
+      ? statements.isReleaseFavorite(slot.dbId, userId)
       : false;
     const isTrackFav =
       slot?.title && slot?.filename
-        ? statements.isTrackFavorite(slot.title, slot.filename)
+        ? statements.isTrackFavorite(slot.title, slot.filename, userId)
         : false;
     const magnet = slot?.dbId ? (statements.getTorrentById.get(slot.dbId)?.magnet || null) : null;
 
