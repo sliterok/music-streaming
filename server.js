@@ -395,6 +395,34 @@ app.post('/api/pin', async (req, res) => {
   }
 });
 
+// Rebranded Album Mode endpoint (alias to pin)
+app.post('/api/album-mode', async (req, res) => {
+  try {
+    const { torrentId } = req.body || {};
+    const status = await engine.togglePinRelease(torrentId ? parseInt(torrentId, 10) : null, req.userId);
+    res.json(status);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/user/playback', async (req, res) => {
+  try {
+    const { volume, position, duration, isPlaying, shuffle, loopMode } = req.body || {};
+    const status = await engine.updatePlaybackState(req.userId, {
+      volume,
+      position,
+      duration,
+      isPlaying,
+      shuffle,
+      loopMode
+    });
+    res.json(status);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.post('/api/play', async (req, res) => {
   try {
     const { torrentId, filename, pin } = req.body || {};

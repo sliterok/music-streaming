@@ -63,6 +63,14 @@ db.exec(`
     pinned_release_id INTEGER,
     filter_json TEXT,
     player_source TEXT DEFAULT 'browser', -- 'browser' | 'companion'
+    volume REAL DEFAULT 0.9,
+    playback_position REAL DEFAULT 0,
+    playback_duration REAL DEFAULT 0,
+    playback_state TEXT DEFAULT 'paused',
+    shuffle INTEGER DEFAULT 0,
+    loop_mode TEXT DEFAULT 'off',
+    last_torrent_id INTEGER,
+    last_filename TEXT,
     updated_at INTEGER NOT NULL
   );
 `);
@@ -104,6 +112,32 @@ if (!favCols.includes('user_id')) {
 const histCols = db.pragma('table_info(play_history)').map((c) => c.name);
 if (!histCols.includes('user_id')) {
   db.exec('ALTER TABLE play_history ADD COLUMN user_id INTEGER DEFAULT 1');
+}
+
+const userSettingsCols = db.pragma('table_info(user_settings)').map((c) => c.name);
+if (!userSettingsCols.includes('volume')) {
+  db.exec('ALTER TABLE user_settings ADD COLUMN volume REAL DEFAULT 0.9');
+}
+if (!userSettingsCols.includes('playback_position')) {
+  db.exec('ALTER TABLE user_settings ADD COLUMN playback_position REAL DEFAULT 0');
+}
+if (!userSettingsCols.includes('playback_duration')) {
+  db.exec('ALTER TABLE user_settings ADD COLUMN playback_duration REAL DEFAULT 0');
+}
+if (!userSettingsCols.includes('playback_state')) {
+  db.exec("ALTER TABLE user_settings ADD COLUMN playback_state TEXT DEFAULT 'paused'");
+}
+if (!userSettingsCols.includes('shuffle')) {
+  db.exec('ALTER TABLE user_settings ADD COLUMN shuffle INTEGER DEFAULT 0');
+}
+if (!userSettingsCols.includes('loop_mode')) {
+  db.exec("ALTER TABLE user_settings ADD COLUMN loop_mode TEXT DEFAULT 'off'");
+}
+if (!userSettingsCols.includes('last_torrent_id')) {
+  db.exec('ALTER TABLE user_settings ADD COLUMN last_torrent_id INTEGER');
+}
+if (!userSettingsCols.includes('last_filename')) {
+  db.exec('ALTER TABLE user_settings ADD COLUMN last_filename TEXT');
 }
 
 db.exec(`
@@ -621,22 +655,74 @@ export const statements = {
   },
   getUserSettings(userId = 1) {
     const row = db.prepare('SELECT * FROM user_settings WHERE user_id = ?').get(userId);
-    return row || { user_id: userId, pinned_release_id: null, filter_json: null, player_source: 'browser' };
+    return row || {
+      user_id: userId,
+      pinned_release_id: null,
+      filter_json: null,
+      player_source: 'browser',
+      volume: 0.9,
+      playback_position: 0,
+      playback_duration: 0,
+      playback_state: 'paused',
+      shuffle: 0,
+      loop_mode: 'off',
+      last_torrent_id: null,
+      last_filename: null
+    };
   },
-  updateUserSettings(userId = 1, { pinned_release_id = null, filter_json = null, player_source = 'browser' }) {
+  updateUserSettings(userId = 1, updates = {}) {
+    const current = this.getUserSettings(userId);
+    const pinned_release_id = updates.pinned_release_id !== undefined ? updates.pinned_release_id : current.pinned_release_id;
+    const filter_json = updates.filter_json !== undefined
+      ? (typeof updates.filter_json === 'object' ? JSON.stringify(updates.filter_json) : updates.filter_json)
+      : current.filter_json;
+    const player_source = updates.player_source !== undefined ? updates.player_source : (current.player_source || 'browser');
+    const volume = updates.volume !== undefined ? Math.max(0, Math.min(1, Number(updates.volume))) : (current.volume ?? 0.9);
+    const playback_position = updates.playback_position !== undefined ? Math.max(0, Number(updates.playback_position)) : (current.playback_position ?? 0);
+    const playback_duration = updates.playback_duration !== undefined ? Math.max(0, Number(updates.playback_duration)) : (current.playback_duration ?? 0);
+    const playback_state = updates.playback_state !== undefined ? updates.playback_state : (current.playback_state || 'paused');
+    const shuffle = updates.shuffle !== undefined ? (updates.shuffle ? 1 : 0) : (current.shuffle ? 1 : 0);
+    const loop_mode = updates.loop_mode !== undefined ? updates.loop_mode : (current.loop_mode || 'off');
+    const last_torrent_id = updates.last_torrent_id !== undefined ? updates.last_torrent_id : current.last_torrent_id;
+    const last_filename = updates.last_filename !== undefined ? updates.last_filename : current.last_filename;
+
     db.prepare(`
-      INSERT INTO user_settings (user_id, pinned_release_id, filter_json, player_source, updated_at)
-      VALUES (@user_id, @pinned_release_id, @filter_json, @player_source, @updated_at)
+      INSERT INTO user_settings (
+        user_id, pinned_release_id, filter_json, player_source,
+        volume, playback_position, playback_duration, playback_state,
+        shuffle, loop_mode, last_torrent_id, last_filename, updated_at
+      )
+      VALUES (
+        @user_id, @pinned_release_id, @filter_json, @player_source,
+        @volume, @playback_position, @playback_duration, @playback_state,
+        @shuffle, @loop_mode, @last_torrent_id, @last_filename, @updated_at
+      )
       ON CONFLICT(user_id) DO UPDATE SET
         pinned_release_id = excluded.pinned_release_id,
         filter_json = excluded.filter_json,
         player_source = excluded.player_source,
+        volume = excluded.volume,
+        playback_position = excluded.playback_position,
+        playback_duration = excluded.playback_duration,
+        playback_state = excluded.playback_state,
+        shuffle = excluded.shuffle,
+        loop_mode = excluded.loop_mode,
+        last_torrent_id = excluded.last_torrent_id,
+        last_filename = excluded.last_filename,
         updated_at = excluded.updated_at
     `).run({
       user_id: userId,
       pinned_release_id,
-      filter_json: typeof filter_json === 'object' ? JSON.stringify(filter_json) : filter_json,
+      filter_json,
       player_source,
+      volume,
+      playback_position,
+      playback_duration,
+      playback_state,
+      shuffle,
+      loop_mode,
+      last_torrent_id,
+      last_filename,
       updated_at: Date.now()
     });
     return this.getUserSettings(userId);

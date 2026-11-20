@@ -29,6 +29,86 @@ export function enhanceMagnet(magnet) {
   return m;
 }
 
+export function pickTrackFromCandidates(candidates, options = {}) {
+  if (!candidates || candidates.length === 0) return null;
+
+  // Natural sort by file path / name so tracks play in order
+  candidates.sort((a, b) =>
+    (a.path || a.name).localeCompare(b.path || b.name, undefined, { numeric: true, sensitivity: 'base' })
+  );
+
+  // 1. Preferred track (e.g. user selected track)
+  if (options.preferredFilename) {
+    const found = candidates.find(
+      (f) => f.name === options.preferredFilename || f.path === options.preferredFilename
+    );
+    if (found) return found;
+  }
+
+  const session = options.session;
+  const isAlbumMode = Boolean(session?.pinnedReleaseId || options.isAlbumMode || options.avoidFiles !== undefined);
+  const isShuffle = options.shuffle !== undefined ? Boolean(options.shuffle) : Boolean(session?.shuffle);
+  const loopMode = options.loopMode || session?.loopMode || 'off'; // 'off' | 'release' | 'track'
+
+  // Standard radio mode (random track from this torrent)
+  if (!isAlbumMode) {
+    return candidates[Math.floor(Math.random() * candidates.length)];
+  }
+
+  // Album Mode:
+  // Option A: Shuffle is turned ON
+  if (isShuffle) {
+    let unplayed = candidates;
+    if (options.avoidFiles && options.avoidFiles.size > 0) {
+      unplayed = candidates.filter((f) => !options.avoidFiles.has(f.name) && !options.avoidFiles.has(f.path));
+    }
+    if (unplayed.length > 0) {
+      return unplayed[Math.floor(Math.random() * unplayed.length)];
+    }
+    // All tracks played in this shuffle cycle
+    if (loopMode === 'release') {
+      if (session) session.pinnedFilesPlayed.clear();
+      return candidates[Math.floor(Math.random() * candidates.length)];
+    }
+    // Loop is off: end of release reached
+    return null;
+  }
+
+  // Option B: Sequential (Default!)
+  if (options.currentFilename) {
+    const currentIndex = candidates.findIndex(
+      (f) => f.name === options.currentFilename || f.path === options.currentFilename
+    );
+    if (currentIndex >= 0) {
+      if (currentIndex + 1 < candidates.length) {
+        return candidates[currentIndex + 1];
+      }
+      // Reached the end of the release
+      if (loopMode === 'release') {
+        if (session) session.pinnedFilesPlayed.clear();
+        return candidates[0]; // Loop back to Track 1
+      }
+      // Loop is off: end of release reached
+      return null;
+    }
+  }
+
+  // Starting fresh or currentFilename not found:
+  if (options.avoidFiles && options.avoidFiles.size > 0) {
+    const unplayed = candidates.filter((f) => !options.avoidFiles.has(f.name) && !options.avoidFiles.has(f.path));
+    if (unplayed.length > 0) {
+      return unplayed[0];
+    }
+    if (loopMode === 'release') {
+      if (session) session.pinnedFilesPlayed.clear();
+      return candidates[0];
+    }
+    return null;
+  }
+
+  return candidates[0];
+}
+
 export class UserPlaybackSession {
   constructor(userId, engine) {
     this.userId = parseInt(userId, 10) || 1;
@@ -69,6 +149,81 @@ export class UserPlaybackSession {
     }
     this.currentFilter = filter;
     this.pinnedReleaseId = settings?.pinned_release_id ? parseInt(settings.pinned_release_id, 10) : null;
+    this.volume = settings?.volume !== undefined && settings?.volume !== null ? Number(settings.volume) : 0.9;
+    this.playbackPosition = Number(settings?.playback_position) || 0;
+    this.playbackDuration = Number(settings?.playback_duration) || 0;
+    this.playbackState = settings?.playback_state || 'paused';
+    this.shuffle = Boolean(settings?.shuffle);
+    this.loopMode = settings?.loop_mode || 'off'; // 'off' | 'release' | 'track'
+    this.playbackUpdatedAt = Date.now();
+  }
+
+  getCurrentPlaybackPosition() {
+    if (this.playbackState === 'playing') {
+      const elapsed = Math.max(0, (Date.now() - this.playbackUpdatedAt) / 1000);
+      const pos = this.playbackPosition + elapsed;
+      if (this.playbackDuration > 0 && pos >= this.playbackDuration) {
+        return this.playbackDuration;
+      }
+      return Math.round(pos * 10) / 10;
+    }
+    return Math.round(this.playbackPosition * 10) / 10;
+  }
+
+  updatePlaybackState({ volume, position, duration, isPlaying, shuffle, loopMode } = {}) {
+    this.lastActive = Date.now();
+    let changed = false;
+    const updates = {};
+
+    if (volume !== undefined && volume !== null) {
+      this.volume = Math.max(0, Math.min(1, Number(volume)));
+      updates.volume = this.volume;
+      changed = true;
+    }
+    if (position !== undefined && position !== null) {
+      this.playbackPosition = Math.max(0, Number(position));
+      this.playbackUpdatedAt = Date.now();
+      updates.playback_position = this.playbackPosition;
+      changed = true;
+    }
+    if (duration !== undefined && duration !== null) {
+      this.playbackDuration = Math.max(0, Number(duration));
+      updates.playback_duration = this.playbackDuration;
+      changed = true;
+    }
+    if (isPlaying !== undefined && isPlaying !== null) {
+      this.playbackState = isPlaying ? 'playing' : 'paused';
+      this.playbackUpdatedAt = Date.now();
+      updates.playback_state = this.playbackState;
+      changed = true;
+    }
+    if (shuffle !== undefined && shuffle !== null) {
+      const nextShuffle = Boolean(shuffle);
+      if (this.shuffle !== nextShuffle) {
+        this.shuffle = nextShuffle;
+        updates.shuffle = this.shuffle ? 1 : 0;
+        changed = true;
+        // Invalidate prefetch when shuffle changes
+        if (this.nextSlot && this.pinnedReleaseId) {
+          this.engine.destroySlot(this.nextSlot, this);
+          this.nextSlot = null;
+          this.prefetchNext();
+        }
+      }
+    }
+    if (loopMode !== undefined && loopMode !== null) {
+      if (['off', 'release', 'track'].includes(loopMode)) {
+        this.loopMode = loopMode;
+        updates.loop_mode = this.loopMode;
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      statements.updateUserSettings(this.userId, updates);
+    }
+
+    return this.getStatus();
   }
 
   async init() {
@@ -111,6 +266,13 @@ export class UserPlaybackSession {
         year_end: slot.year_end ?? slot.year ?? null
       });
       this.currentHistoryId = info.lastInsertRowid;
+      this.playbackPosition = 0;
+      this.playbackUpdatedAt = Date.now();
+      statements.updateUserSettings(this.userId, {
+        last_torrent_id: slot.dbId,
+        last_filename: slot.filename,
+        playback_position: 0
+      });
     } catch (err) {
       console.error(`[User ${this.userId} History Record Error]`, err.message);
     }
@@ -159,6 +321,31 @@ export class UserPlaybackSession {
 
   async prev() {
     this.lastActive = Date.now();
+
+    // If in Album Mode and NOT shuffled, go to the previous track in the album tracklist!
+    if (this.pinnedReleaseId && !this.shuffle && this.currentSlot?.filename) {
+      try {
+        const files = await this.engine.inspectTorrentFiles(this.pinnedReleaseId);
+        if (files && files.length > 0) {
+          files.sort((a, b) =>
+            (a.path || a.name).localeCompare(b.path || b.name, undefined, { numeric: true, sensitivity: 'base' })
+          );
+          const idx = files.findIndex(
+            (f) => f.name === this.currentSlot.filename || f.path === this.currentSlot.filename
+          );
+          if (idx > 0) {
+            return await this.playSpecificTrack({
+              torrentId: this.pinnedReleaseId,
+              filename: files[idx - 1].name,
+              isPrev: true
+            });
+          }
+        }
+      } catch (err) {
+        console.warn(`[User ${this.userId} Prev Tracklist Error]`, err.message);
+      }
+    }
+
     const prevItem = statements.getPreviousUserHistory(this.userId, this.currentHistoryId);
     if (!prevItem) {
       throw new Error('No previous track in history.');
@@ -391,12 +578,22 @@ export class UserPlaybackSession {
       downloadSpeed: slot?.torrent?.downloadSpeed ?? 0,
       progress: slot?.file ? Math.round(slot.file.progress * 100) : 0,
       nextTrackReady: Boolean(this.nextSlot),
+      // Album Mode rebranding (with backward compatibility)
       isPinned: Boolean(this.pinnedReleaseId),
+      isAlbumMode: Boolean(this.pinnedReleaseId),
       pinnedReleaseId: this.pinnedReleaseId,
+      albumReleaseId: this.pinnedReleaseId,
       isReleaseFavorite: isReleaseFav,
       isTrackFavorite: isTrackFav,
       currentFilter: this.currentFilter,
-      currentHistoryId: this.currentHistoryId
+      currentHistoryId: this.currentHistoryId,
+      // Synced volume & playback state
+      volume: this.volume,
+      playbackPosition: this.getCurrentPlaybackPosition(),
+      playbackDuration: this.playbackDuration,
+      playbackState: this.playbackState,
+      shuffle: this.shuffle,
+      loopMode: this.loopMode
     };
   }
 
@@ -520,26 +717,58 @@ export class RadioEngine {
     return session.getCurrentReleaseFiles();
   }
 
+  async updatePlaybackState(userId = 1, state = {}) {
+    const session = await this.getOrCreateSession(userId);
+    return session.updatePlaybackState(state);
+  }
+
   async prepareSlotForSession(session, attempt = 1) {
     if (attempt > 30) {
       throw new Error('Exceeded max consecutive dead torrent retries.');
     }
 
-    // 1. PINNED RELEASE LOGIC
+    // 1. PINNED RELEASE / ALBUM MODE LOGIC
     if (session.pinnedReleaseId) {
       const row = statements.getTorrentById.get(session.pinnedReleaseId);
       if (!row || row.status !== 'active') {
-        console.warn(`[User ${session.userId}] Pinned release ${session.pinnedReleaseId} inactive, unpinning.`);
+        console.warn(`[User ${session.userId}] Album Mode release ${session.pinnedReleaseId} inactive, unpinning.`);
         session.pinnedReleaseId = null;
         session.pinnedFilesPlayed.clear();
         statements.updateUserSettings(session.userId, { pinned_release_id: null });
       } else {
         try {
-          return await this.loadTorrentTrack(row, { avoidFiles: session.pinnedFilesPlayed });
-        } catch (err) {
-          console.warn(`[User ${session.userId} Pinned Track Skip] ${err.message}`);
+          const slot = await this.loadTorrentTrack(row, {
+            avoidFiles: session.pinnedFilesPlayed,
+            shuffle: session.shuffle,
+            loopMode: session.loopMode,
+            currentFilename: session.currentSlot?.filename,
+            session
+          });
+          if (slot) {
+            session.pinnedFilesPlayed.add(slot.filename);
+            return slot;
+          }
+
+          // Album finished in sequential mode and loop is off
+          console.log(`[User ${session.userId}] Finished album "${row.title}", returning to radio rotation.`);
+          session.pinnedReleaseId = null;
           session.pinnedFilesPlayed.clear();
-          return await this.loadTorrentTrack(row, {});
+          statements.updateUserSettings(session.userId, { pinned_release_id: null });
+        } catch (err) {
+          console.warn(`[User ${session.userId} Album Track Skip] ${err.message}`);
+          session.pinnedFilesPlayed.clear();
+          try {
+            const slot = await this.loadTorrentTrack(row, {
+              shuffle: session.shuffle,
+              loopMode: session.loopMode,
+              currentFilename: session.currentSlot?.filename,
+              session
+            });
+            if (slot) {
+              session.pinnedFilesPlayed.add(slot.filename);
+              return slot;
+            }
+          } catch {}
         }
       }
     }
@@ -562,7 +791,7 @@ export class RadioEngine {
     statements.markPlayed.run(Date.now(), row.id);
 
     try {
-      return await this.loadTorrentTrack(row);
+      return await this.loadTorrentTrack(row, { session });
     } catch (err) {
       console.warn(`[Dead/Skipped] "${row.title}" (${err.message})`);
       statements.updateStatus.run('dead', row.id);
@@ -591,19 +820,8 @@ export class RadioEngine {
       });
 
       if (candidates.length > 0) {
-        let picked = null;
-        if (options.preferredFilename) {
-          picked = candidates.find((f) => f.name === options.preferredFilename || f.path === options.preferredFilename);
-        }
-        if (!picked && options.avoidFiles && options.avoidFiles.size > 0) {
-          const unplayed = candidates.filter((f) => !options.avoidFiles.has(f.name) && !options.avoidFiles.has(f.path));
-          if (unplayed.length > 0) {
-            picked = unplayed[Math.floor(Math.random() * unplayed.length)];
-          }
-        }
-        if (!picked) {
-          picked = candidates[Math.floor(Math.random() * candidates.length)];
-        }
+        const picked = pickTrackFromCandidates(candidates, options);
+        if (!picked) return null;
 
         picked.select();
         if (picked._startPiece !== undefined && picked._endPiece !== undefined) {
@@ -691,24 +909,13 @@ export class RadioEngine {
           statements.updateFileList.run(JSON.stringify(audioList), row.id);
         } catch {}
 
-        // Pick preferred or avoid already played
-        if (options.preferredFilename) {
-          selectedFile = candidates.find(
-            (f) => f.name === options.preferredFilename || f.path === options.preferredFilename
-          );
-        }
-
-        if (!selectedFile && options.avoidFiles && options.avoidFiles.size > 0) {
-          const unplayed = candidates.filter(
-            (f) => !options.avoidFiles.has(f.name) && !options.avoidFiles.has(f.path)
-          );
-          if (unplayed.length > 0) {
-            selectedFile = unplayed[Math.floor(Math.random() * unplayed.length)];
-          }
-        }
-
+        selectedFile = pickTrackFromCandidates(candidates, options);
         if (!selectedFile) {
-          selectedFile = candidates[Math.floor(Math.random() * candidates.length)];
+          settled = true;
+          clearTimeout(metadataTimer);
+          clearTimeout(dataTimer);
+          resolve(null);
+          return;
         }
 
         selectedFile.select();
