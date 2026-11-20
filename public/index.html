@@ -9,8 +9,8 @@
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
       background: #0d0d0f;
       color: #e4e4e7;
-      max-width: 640px;
-      margin: 4rem auto;
+      max-width: 680px;
+      margin: 3rem auto;
       padding: 0 1.5rem;
     }
     .card {
@@ -22,12 +22,42 @@
     h1 { font-size: 1.1rem; color: #a1a1aa; margin-top: 0; }
     #title { font-size: 1.2rem; font-weight: bold; color: #f4f4f5; margin: 0.5rem 0; }
     #filename { color: #38bdf8; font-size: 0.95rem; margin-bottom: 1rem; word-break: break-all; }
+    .filters {
+      display: flex;
+      gap: 1rem;
+      margin-bottom: 1.25rem;
+      flex-wrap: wrap;
+      background: #121215;
+      padding: 0.75rem 1rem;
+      border-radius: 6px;
+      border: 1px solid #27272a;
+    }
+    .filter-item {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      font-size: 0.85rem;
+      color: #a1a1aa;
+    }
+    select {
+      background: #27272a;
+      color: #f4f4f5;
+      border: 1px solid #3f3f46;
+      padding: 0.4rem 0.7rem;
+      border-radius: 5px;
+      font-family: inherit;
+      font-size: 0.85rem;
+      cursor: pointer;
+      outline: none;
+    }
+    select:focus { border-color: #38bdf8; }
     .meta {
       display: flex;
       gap: 1.25rem;
       font-size: 0.85rem;
       color: #a1a1aa;
       margin-bottom: 1.25rem;
+      flex-wrap: wrap;
     }
     audio { width: 100%; margin-bottom: 1.25rem; }
     .controls { display: flex; gap: 0.75rem; }
@@ -49,14 +79,32 @@
 <body>
   <div class="card">
     <h1>TORRENT RADIO // P2P STREAM</h1>
+
+    <div class="filters">
+      <div class="filter-item">
+        <label for="genreSelect">Genre:</label>
+        <select id="genreSelect">
+          <option value="">All Genres</option>
+        </select>
+      </div>
+      <div class="filter-item">
+        <label for="yearSelect">Year:</label>
+        <select id="yearSelect">
+          <option value="">All Years</option>
+        </select>
+      </div>
+    </div>
+
     <div id="title">Connecting to swarm...</div>
     <div id="filename">—</div>
 
     <div class="meta">
+      <span>Genre: <strong id="trackGenre">—</strong></span>
+      <span>Year: <strong id="trackYear">—</strong></span>
       <span>Peers: <strong id="peers">0</strong></span>
       <span>Speed: <strong id="speed">0 KB/s</strong></span>
-      <span>Track Buffered: <strong id="progress">0%</strong></span>
-      <span>Next Slot: <strong id="next">Buffering...</strong></span>
+      <span>Buffered: <strong id="progress">0%</strong></span>
+      <span>Next: <strong id="next">Buffering...</strong></span>
     </div>
 
     <audio id="player" controls autoplay></audio>
@@ -71,10 +119,43 @@
     const player = document.getElementById('player');
     const skipBtn = document.getElementById('skipBtn');
     const banBtn = document.getElementById('banBtn');
+    const genreSelect = document.getElementById('genreSelect');
+    const yearSelect = document.getElementById('yearSelect');
 
     function reloadStream() {
       player.src = `/api/stream?t=${Date.now()}`;
       player.play().catch(() => {});
+    }
+
+    async function loadFilters() {
+      try {
+        const res = await fetch('/api/filters');
+        const data = await res.json();
+
+        // Populate Genres
+        const currentGenre = genreSelect.value || data.currentFilter?.genre || '';
+        genreSelect.innerHTML = '<option value="">All Genres</option>';
+        for (const g of data.genres) {
+          const opt = document.createElement('option');
+          opt.value = g;
+          opt.textContent = g;
+          if (g === currentGenre) opt.selected = true;
+          genreSelect.appendChild(opt);
+        }
+
+        // Populate Years
+        const currentYear = yearSelect.value || (data.currentFilter?.year ? String(data.currentFilter.year) : '');
+        yearSelect.innerHTML = '<option value="">All Years</option>';
+        for (const y of data.years) {
+          const opt = document.createElement('option');
+          opt.value = y;
+          opt.textContent = y;
+          if (String(y) === String(currentYear)) opt.selected = true;
+          yearSelect.appendChild(opt);
+        }
+      } catch (e) {
+        console.error('Filter options load error', e);
+      }
     }
 
     async function refreshStatus() {
@@ -83,6 +164,8 @@
         const data = await res.json();
         document.getElementById('title').textContent = data.title;
         document.getElementById('filename').textContent = data.filename || 'Selecting track...';
+        document.getElementById('trackGenre').textContent = data.genre || '—';
+        document.getElementById('trackYear').textContent = data.year || '—';
         document.getElementById('peers').textContent = data.peers;
         document.getElementById('speed').textContent = `${(data.downloadSpeed / 1024).toFixed(1)} KB/s`;
         document.getElementById('progress').textContent = `${data.progress}%`;
@@ -91,6 +174,37 @@
         console.error('Status poll error', e);
       }
     }
+
+    async function onFilterChange() {
+      const genre = genreSelect.value || null;
+      const year = yearSelect.value ? parseInt(yearSelect.value, 10) : null;
+      document.getElementById('title').textContent = 'Applying filter...';
+      skipBtn.disabled = true;
+      banBtn.disabled = true;
+
+      try {
+        const res = await fetch('/api/filter', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ genre, year })
+        });
+        if (!res.ok) {
+          const err = await res.json();
+          alert(err.error || 'Failed to apply filter');
+        } else {
+          await refreshStatus();
+          reloadStream();
+        }
+      } catch (e) {
+        console.error('Failed to set filter', e);
+      } finally {
+        skipBtn.disabled = false;
+        banBtn.disabled = false;
+      }
+    }
+
+    genreSelect.addEventListener('change', onFilterChange);
+    yearSelect.addEventListener('change', onFilterChange);
 
     async function triggerAction(endpoint) {
       skipBtn.disabled = true;
@@ -111,7 +225,7 @@
     banBtn.addEventListener('click', () => triggerAction('/api/ban'));
 
     setInterval(refreshStatus, 2000);
-    refreshStatus().then(reloadStream);
+    loadFilters().then(() => refreshStatus().then(reloadStream));
   </script>
 </body>
 </html>

@@ -14,6 +14,10 @@ export class RadioEngine {
     this.currentSlot = null;
     this.nextSlot = null;
     this.isPrefetching = false;
+    this.currentFilter = {
+      genre: null,
+      year: null
+    };
 
     this.client.on('error', (err) => {
       console.error('[WebTorrent Client Error]', err.message);
@@ -69,15 +73,47 @@ export class RadioEngine {
     return this.getStatus();
   }
 
+  async setFilter({ genre = null, year = null }) {
+    const normalizedGenre =
+      genre && String(genre).trim() && String(genre).trim().toLowerCase() !== 'all'
+        ? String(genre).trim()
+        : null;
+    const parsedYear =
+      year && String(year).trim().toLowerCase() !== 'all' ? parseInt(year, 10) : null;
+    const normalizedYear = Number.isInteger(parsedYear) && parsedYear > 0 ? parsedYear : null;
+
+    const changed =
+      this.currentFilter.genre !== normalizedGenre || this.currentFilter.year !== normalizedYear;
+    this.currentFilter = { genre: normalizedGenre, year: normalizedYear };
+
+    if (changed) {
+      console.log(
+        `[Engine] Filter changed: genre="${this.currentFilter.genre ?? 'all'}", year="${this.currentFilter.year ?? 'all'}"`
+      );
+      // Invalidate prefetch slot since it was prepared under the old filter
+      if (this.nextSlot) {
+        await this.#destroySlot(this.nextSlot);
+        this.nextSlot = null;
+      }
+      // Skip to a track matching the new filter
+      return await this.skip(false);
+    }
+
+    return this.getStatus();
+  }
+
   getStatus() {
     const slot = this.currentSlot;
     return {
       title: slot?.title ?? 'Loading...',
       filename: slot?.filename ?? '',
+      genre: slot?.genre ?? null,
+      year: slot?.year ?? null,
       peers: slot?.torrent?.numPeers ?? 0,
       downloadSpeed: slot?.torrent?.downloadSpeed ?? 0,
       progress: slot?.file ? Math.round(slot.file.progress * 100) : 0,
-      nextTrackReady: Boolean(this.nextSlot)
+      nextTrackReady: Boolean(this.nextSlot),
+      currentFilter: this.currentFilter
     };
   }
 
@@ -88,9 +124,19 @@ export class RadioEngine {
 
     const currentId = this.currentSlot?.dbId ?? 0;
     const nextId = this.nextSlot?.dbId ?? 0;
-    const row = statements.pickRandomActive.get(currentId, nextId);
+    const row = statements.pickRandomActive.get({
+      excludeId1: currentId,
+      excludeId2: nextId,
+      genre: this.currentFilter.genre,
+      year: this.currentFilter.year
+    });
+
     if (!row) {
-      throw new Error('No active torrents remaining in database.');
+      const filterDesc = [
+        this.currentFilter.genre ? `genre="${this.currentFilter.genre}"` : null,
+        this.currentFilter.year ? `year=${this.currentFilter.year}` : null
+      ].filter(Boolean).join(', ') || 'none';
+      throw new Error(`No active torrents found matching active filter (${filterDesc}).`);
     }
 
     statements.markPlayed.run(Date.now(), row.id);
@@ -182,6 +228,8 @@ export class RadioEngine {
           resolve({
             dbId: row.id,
             title: row.title,
+            genre: row.genre ?? null,
+            year: row.year ?? null,
             torrent,
             file: selectedFile,
             filename: selectedFile.name
@@ -202,6 +250,8 @@ export class RadioEngine {
           resolve({
             dbId: row.id,
             title: row.title,
+            genre: row.genre ?? null,
+            year: row.year ?? null,
             torrent,
             file: selectedFile,
             filename: selectedFile.name

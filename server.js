@@ -3,11 +3,13 @@ import mime from 'mime-types';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RadioEngine } from './engine.js';
+import { statements } from './db.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
 const engine = new RadioEngine();
 
+app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 
 app.get('/api/stream', (req, res) => {
@@ -78,6 +80,24 @@ app.get('/api/stream', (req, res) => {
 
 app.get('/api/status', (req, res) => {
   res.json(engine.getStatus());
+});
+
+app.get('/api/filters', (req, res) => {
+  res.json({
+    genres: statements.getDistinctGenres(),
+    years: statements.getDistinctYears(),
+    currentFilter: engine.currentFilter
+  });
+});
+
+app.post('/api/filter', async (req, res) => {
+  try {
+    const { genre, year } = req.body || {};
+    const status = await engine.setFilter({ genre, year });
+    res.json(status);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 app.post('/api/skip', async (req, res) => {
