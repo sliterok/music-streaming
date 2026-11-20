@@ -12,7 +12,7 @@ app.use(express.static(path.join(__dirname, 'public')));
 
 app.get('/api/stream', (req, res) => {
   const slot = engine.currentSlot;
-  if (!slot || !slot.file) {
+  if (!slot || !slot.file || slot.torrent?.destroyed || slot.file._destroyed) {
     return res.status(503).json({ error: 'Stream not ready' });
   }
 
@@ -21,41 +21,58 @@ app.get('/api/stream', (req, res) => {
   const contentType = mime.lookup(file.name) || 'audio/mpeg';
   const range = req.headers.range;
 
-  if (range) {
-    const parts = range.replace(/bytes=/, '').split('-');
-    const start = parseInt(parts[0], 10);
-    const end = parts[1] ? Math.min(parseInt(parts[1], 10), totalSize - 1) : totalSize - 1;
+  try {
+    if (range) {
+      const parts = range.replace(/bytes=/, '').split('-');
+      const start = parseInt(parts[0], 10);
+      const end = parts[1] ? Math.min(parseInt(parts[1], 10), totalSize - 1) : totalSize - 1;
 
-    if (isNaN(start) || start >= totalSize || end < start) {
-      res.status(416).set('Content-Range', `bytes */${totalSize}`);
-      return res.end();
+      if (isNaN(start) || start >= totalSize || end < start) {
+        res.status(416).set('Content-Range', `bytes */${totalSize}`);
+        return res.end();
+      }
+
+      const chunkSize = end - start + 1;
+      res.writeHead(206, {
+        'Content-Range': `bytes ${start}-${end}/${totalSize}`,
+        'Accept-Ranges': 'bytes',
+        'Content-Length': chunkSize,
+        'Content-Type': contentType,
+        'Cache-Control': 'no-store'
+      });
+
+      const stream = file.createReadStream({ start, end });
+      stream.on('error', (err) => {
+        console.error('[Stream Error]', err.message);
+        if (!res.headersSent) res.status(500).end();
+        else res.end();
+      });
+      res.on('close', () => stream.destroy());
+      stream.pipe(res);
+    } else {
+      res.writeHead(200, {
+        'Content-Length': totalSize,
+        'Accept-Ranges': 'bytes',
+        'Content-Type': contentType,
+        'Cache-Control': 'no-store'
+      });
+
+      const stream = file.createReadStream();
+      stream.on('error', (err) => {
+        console.error('[Stream Error]', err.message);
+        if (!res.headersSent) res.status(500).end();
+        else res.end();
+      });
+      res.on('close', () => stream.destroy());
+      stream.pipe(res);
     }
-
-    const chunkSize = end - start + 1;
-    res.writeHead(206, {
-      'Content-Range': `bytes ${start}-${end}/${totalSize}`,
-      'Accept-Ranges': 'bytes',
-      'Content-Length': chunkSize,
-      'Content-Type': contentType,
-      'Cache-Control': 'no-store'
-    });
-
-    const stream = file.createReadStream({ start, end });
-    stream.on('error', () => res.end());
-    res.on('close', () => stream.destroy());
-    stream.pipe(res);
-  } else {
-    res.writeHead(200, {
-      'Content-Length': totalSize,
-      'Accept-Ranges': 'bytes',
-      'Content-Type': contentType,
-      'Cache-Control': 'no-store'
-    });
-
-    const stream = file.createReadStream();
-    stream.on('error', () => res.end());
-    res.on('close', () => stream.destroy());
-    stream.pipe(res);
+  } catch (err) {
+    console.error('[Stream Handler Error]', err.message);
+    if (!res.headersSent) {
+      res.status(500).json({ error: err.message });
+    } else {
+      res.end();
+    }
   }
 });
 

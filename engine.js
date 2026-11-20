@@ -86,7 +86,9 @@ export class RadioEngine {
       throw new Error('Exceeded max consecutive dead torrent retries.');
     }
 
-    const row = statements.pickRandomActive.get();
+    const currentId = this.currentSlot?.dbId ?? 0;
+    const nextId = this.nextSlot?.dbId ?? 0;
+    const row = statements.pickRandomActive.get(currentId, nextId);
     if (!row) {
       throw new Error('No active torrents remaining in database.');
     }
@@ -103,9 +105,20 @@ export class RadioEngine {
   }
 
   async #loadTorrentTrack(row) {
-    // Remove existing duplicate torrent instance in client if present
+    // Safety guard: never reload or destroy torrent currently playing in currentSlot or nextSlot
+    if (this.currentSlot?.dbId === row.id) {
+      throw new Error(`Torrent ${row.id} is already in currentSlot`);
+    }
+    if (this.nextSlot?.dbId === row.id) {
+      throw new Error(`Torrent ${row.id} is already in nextSlot`);
+    }
+
+    // Remove existing duplicate torrent instance in client if present (e.g. from a previous aborted attempt)
     const existing = await this.client.get(row.magnet);
     if (existing && !existing.destroyed) {
+      if (this.currentSlot?.torrent === existing || this.nextSlot?.torrent === existing) {
+        throw new Error(`Torrent instance for ${row.id} is actively playing/prefetched; cannot destroy`);
+      }
       await new Promise((resolve) => existing.destroy({ destroyStore: true }, () => resolve()));
     }
 
