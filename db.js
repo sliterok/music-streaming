@@ -23,6 +23,7 @@ db.exec(`
 
   CREATE TABLE IF NOT EXISTS play_history (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER DEFAULT 1,
     torrent_id INTEGER NOT NULL,
     title TEXT NOT NULL,
     filename TEXT NOT NULL,
@@ -35,6 +36,7 @@ db.exec(`
 
   CREATE TABLE IF NOT EXISTS favorites (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER DEFAULT 1,
     type TEXT NOT NULL, -- 'release' or 'track'
     torrent_id INTEGER,
     title TEXT NOT NULL,
@@ -42,10 +44,33 @@ db.exec(`
     genre TEXT,
     year_start INTEGER,
     year_end INTEGER,
-    created_at INTEGER NOT NULL,
-    UNIQUE(type, torrent_id, filename)
+    created_at INTEGER NOT NULL
   );
-  CREATE INDEX IF NOT EXISTS idx_fav_type ON favorites(type, torrent_id);
+  CREATE INDEX IF NOT EXISTS idx_fav_type ON favorites(user_id, type, torrent_id);
+
+  CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    email TEXT UNIQUE NOT NULL,
+    display_name TEXT,
+    oauth_provider TEXT DEFAULT 'local', -- 'google', 'github', 'local'
+    oauth_id TEXT,
+    avatar_url TEXT,
+    created_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS user_settings (
+    user_id INTEGER PRIMARY KEY,
+    pinned_release_id INTEGER,
+    filter_json TEXT,
+    player_source TEXT DEFAULT 'browser', -- 'browser' | 'companion'
+    updated_at INTEGER NOT NULL
+  );
+`);
+
+// Seed default listener profile if not exists
+db.exec(`
+  INSERT OR IGNORE INTO users (id, email, display_name, oauth_provider, created_at)
+  VALUES (1, 'default@listener.local', 'Radio Listener', 'local', 1700000000000);
 `);
 
 // Migration: add columns if upgrading an existing database
@@ -69,6 +94,16 @@ if (!columns.includes('is_favorite')) {
 }
 if (!columns.includes('file_list')) {
   db.exec('ALTER TABLE torrents ADD COLUMN file_list TEXT');
+}
+
+const favCols = db.pragma('table_info(favorites)').map((c) => c.name);
+if (!favCols.includes('user_id')) {
+  db.exec('ALTER TABLE favorites ADD COLUMN user_id INTEGER DEFAULT 1');
+}
+
+const histCols = db.pragma('table_info(play_history)').map((c) => c.name);
+if (!histCols.includes('user_id')) {
+  db.exec('ALTER TABLE play_history ADD COLUMN user_id INTEGER DEFAULT 1');
 }
 
 db.exec(`
@@ -270,9 +305,12 @@ function normalizeFilterParams(params = {}) {
       return Number.isInteger(num) && num > 0 ? num : null;
     };
 
-    if (params.yearFrom !== undefined || params.yearTo !== undefined) {
-      yearFrom = parseYear(params.yearFrom);
-      yearTo = parseYear(params.yearTo);
+    const rawFrom = params.yearFrom !== undefined ? params.yearFrom : params.genreConstructor?.yearFrom;
+    const rawTo = params.yearTo !== undefined ? params.yearTo : params.genreConstructor?.yearTo;
+
+    if (rawFrom !== undefined || rawTo !== undefined) {
+      yearFrom = parseYear(rawFrom);
+      yearTo = parseYear(rawTo);
     } else if (params.year !== undefined) {
       const y = parseYear(params.year);
       yearFrom = y;
@@ -486,35 +524,119 @@ export const statements = {
     `).get();
     return row || { total: 0, active: 0, banned: 0, dead: 0, favorites: 0 };
   },
-  toggleFavoriteRelease(id) {
-    const row = db.prepare(`SELECT is_favorite FROM torrents WHERE id = ?`).get(id);
-    if (!row) return 0;
-    const nextVal = row.is_favorite ? 0 : 1;
-    db.prepare(`UPDATE torrents SET is_favorite = ? WHERE id = ?`).run(nextVal, id);
-    return nextVal;
+  // Multi-Device User Persistence & OAuth
+  getUser(id = 1) {
+    return db.prepare('SELECT id, email, display_name, oauth_provider, avatar_url FROM users WHERE id = ?').get(id);
   },
-  toggleFavoriteTrack({ title, filename, genre = null, year_start = null, year_end = null, torrent_id = null }) {
+  getUserByEmail(email) {
+    return db.prepare('SELECT * FROM users WHERE email = ?').get(email);
+  },
+  upsertOAuthUser({ email, display_name, oauth_provider = 'oauth', oauth_id = null, avatar_url = null }) {
+    db.prepare(`
+      INSERT INTO users (email, display_name, oauth_provider, oauth_id, avatar_url, created_at)
+      VALUES (@email, @display_name, @oauth_provider, @oauth_id, @avatar_url, @created_at)
+      ON CONFLICT(email) DO UPDATE SET
+        display_name = COALESCE(excluded.display_name, users.display_name),
+        avatar_url = COALESCE(excluded.avatar_url, users.avatar_url)
+    `).run({
+      email,
+      display_name: display_name || email.split('@')[0],
+      oauth_provider,
+      oauth_id,
+      avatar_url,
+      created_at: Date.now()
+    });
+    return db.prepare('SELECT * FROM users WHERE email = ?').get(email);
+  },
+  getUserSettings(userId = 1) {
+    const row = db.prepare('SELECT * FROM user_settings WHERE user_id = ?').get(userId);
+    return row || { user_id: userId, pinned_release_id: null, filter_json: null, player_source: 'browser' };
+  },
+  updateUserSettings(userId = 1, { pinned_release_id = null, filter_json = null, player_source = 'browser' }) {
+    db.prepare(`
+      INSERT INTO user_settings (user_id, pinned_release_id, filter_json, player_source, updated_at)
+      VALUES (@user_id, @pinned_release_id, @filter_json, @player_source, @updated_at)
+      ON CONFLICT(user_id) DO UPDATE SET
+        pinned_release_id = excluded.pinned_release_id,
+        filter_json = excluded.filter_json,
+        player_source = excluded.player_source,
+        updated_at = excluded.updated_at
+    `).run({
+      user_id: userId,
+      pinned_release_id,
+      filter_json: typeof filter_json === 'object' ? JSON.stringify(filter_json) : filter_json,
+      player_source,
+      updated_at: Date.now()
+    });
+    return this.getUserSettings(userId);
+  },
+  getUserFavorites(userId = 1) {
+    return db.prepare('SELECT * FROM favorites WHERE user_id = ? ORDER BY created_at DESC').all(userId);
+  },
+  getUserHistory(userId = 1, limit = 60) {
+    return db.prepare(`
+      SELECT h.*,
+             EXISTS(SELECT 1 FROM favorites f WHERE f.user_id = @userId AND f.type = 'release' AND f.torrent_id = h.torrent_id) AS is_release_favorite,
+             EXISTS(SELECT 1 FROM favorites f WHERE f.user_id = @userId AND f.type = 'track' AND f.filename = h.filename AND f.title = h.title) AS is_track_favorite
+      FROM play_history h
+      WHERE h.user_id = @userId
+      ORDER BY h.played_at DESC
+      LIMIT @limit
+    `).all({ userId, limit });
+  },
+  addUserHistory(userId = 1, { torrent_id, title, filename, genre = null, year_start = null, year_end = null }) {
+    return db.prepare(`
+      INSERT INTO play_history (user_id, torrent_id, title, filename, genre, year_start, year_end, played_at)
+      VALUES (@user_id, @torrent_id, @title, @filename, @genre, @year_start, @year_end, @played_at)
+    `).run({
+      user_id: userId,
+      torrent_id,
+      title,
+      filename,
+      genre,
+      year_start,
+      year_end,
+      played_at: Date.now()
+    });
+  },
+  toggleFavoriteRelease(id, userId = 1) {
+    const existing = db.prepare('SELECT id FROM favorites WHERE user_id = ? AND type = "release" AND torrent_id = ?').get(userId, id);
+    if (existing) {
+      db.prepare('DELETE FROM favorites WHERE id = ?').run(existing.id);
+      db.prepare('UPDATE torrents SET is_favorite = 0 WHERE id = ?').run(id);
+      return 0;
+    } else {
+      const rel = db.prepare('SELECT * FROM torrents WHERE id = ?').get(id);
+      db.prepare(`
+        INSERT INTO favorites (user_id, type, torrent_id, title, genre, year_start, year_end, created_at)
+        VALUES (?, 'release', ?, ?, ?, ?, ?, ?)
+      `).run(userId, id, rel?.title || 'Release', rel?.genre, rel?.year_start, rel?.year_end, Date.now());
+      db.prepare('UPDATE torrents SET is_favorite = 1 WHERE id = ?').run(id);
+      return 1;
+    }
+  },
+  toggleFavoriteTrack({ title, filename, genre = null, year_start = null, year_end = null, torrent_id = null }, userId = 1) {
     const existing = db
-      .prepare(`SELECT id FROM favorites WHERE type = 'track' AND title = ? AND filename = ?`)
-      .get(title, filename);
+      .prepare('SELECT id FROM favorites WHERE user_id = ? AND type = "track" AND title = ? AND filename = ?')
+      .get(userId, title, filename);
 
     if (existing) {
-      db.prepare(`DELETE FROM favorites WHERE id = ?`).run(existing.id);
+      db.prepare('DELETE FROM favorites WHERE id = ?').run(existing.id);
       return 0; // un-favorited
     } else {
       db.prepare(
-        `INSERT INTO favorites (type, torrent_id, title, filename, genre, year_start, year_end, created_at)
-         VALUES ('track', ?, ?, ?, ?, ?, ?, ?)`
-      ).run(torrent_id, title, filename, genre, year_start, year_end, Date.now());
+        `INSERT INTO favorites (user_id, type, torrent_id, title, filename, genre, year_start, year_end, created_at)
+         VALUES (?, 'track', ?, ?, ?, ?, ?, ?, ?)`
+      ).run(userId, torrent_id, title, filename, genre, year_start, year_end, Date.now());
       return 1; // favorited
     }
   },
-  isTrackFavorite(title, filename) {
+  isTrackFavorite(title, filename, userId = 1) {
     const row = db
-      .prepare(`SELECT 1 FROM favorites WHERE type = 'track' AND title = ? AND filename = ?`)
-      .get(title, filename);
+      .prepare('SELECT 1 FROM favorites WHERE user_id = ? AND type = "track" AND title = ? AND filename = ?')
+      .get(userId, title, filename);
     return Boolean(row);
-  }
+  },
 };
 
 export default db;
