@@ -1,4 +1,5 @@
 import Database from 'better-sqlite3';
+import { normalizeGenreList } from './genres.js';
 
 const db = new Database('radio.db');
 db.pragma('journal_mode = WAL');
@@ -27,17 +28,6 @@ if (!columns.includes('year')) {
 db.exec('CREATE INDEX IF NOT EXISTS idx_status_genre ON torrents(status, genre)');
 db.exec('CREATE INDEX IF NOT EXISTS idx_status_year ON torrents(status, year)');
 
-const pickActiveStmt = db.prepare(`
-  SELECT * FROM torrents
-  WHERE status = 'active'
-    AND id != @excludeId1
-    AND id != @excludeId2
-    AND (@genre IS NULL OR @genre = '' OR lower(genre) LIKE '%' || lower(@genre) || '%')
-    AND (@year IS NULL OR @year = 0 OR year = @year)
-  ORDER BY last_played ASC, RANDOM()
-  LIMIT 1
-`);
-
 const rawGenresStmt = db.prepare(`
   SELECT DISTINCT genre FROM torrents
   WHERE status = 'active' AND genre IS NOT NULL AND TRIM(genre) != ''
@@ -46,8 +36,139 @@ const rawGenresStmt = db.prepare(`
 const distinctYearsStmt = db.prepare(`
   SELECT DISTINCT year FROM torrents
   WHERE status = 'active' AND year IS NOT NULL AND year > 0
-  ORDER BY year DESC
+  ORDER BY year ASC
 `);
+
+// Statement cache for dynamic queries based on genre count and boolean mode
+const pickStmtCache = new Map();
+const countStmtCache = new Map();
+
+function getPickActiveStmt(genreCount, mode) {
+  const normMode = mode === 'AND' ? 'AND' : 'OR';
+  const key = `${genreCount}:${normMode}`;
+  let stmt = pickStmtCache.get(key);
+  if (stmt) return stmt;
+
+  let genreClause = '';
+  if (genreCount > 0) {
+    const conditions = [];
+    for (let i = 0; i < genreCount; i++) {
+      conditions.push(
+        `instr(',' || replace(lower(genre), ', ', ',') || ',', ',' || lower(@genre_${i}) || ',') > 0`
+      );
+    }
+    genreClause = `AND (${conditions.join(` ${normMode} `)})`;
+  }
+
+  const sql = `
+    SELECT * FROM torrents
+    WHERE status = 'active'
+      AND id != @excludeId1
+      AND id != @excludeId2
+      ${genreClause}
+      AND (@yearFrom IS NULL OR (year IS NOT NULL AND year >= @yearFrom))
+      AND (@yearTo IS NULL OR (year IS NOT NULL AND year <= @yearTo))
+    ORDER BY last_played ASC, RANDOM()
+    LIMIT 1
+  `;
+
+  stmt = db.prepare(sql);
+  pickStmtCache.set(key, stmt);
+  return stmt;
+}
+
+function getCountMatchingStmt(genreCount, mode) {
+  const normMode = mode === 'AND' ? 'AND' : 'OR';
+  const key = `${genreCount}:${normMode}`;
+  let stmt = countStmtCache.get(key);
+  if (stmt) return stmt;
+
+  let genreClause = '';
+  if (genreCount > 0) {
+    const conditions = [];
+    for (let i = 0; i < genreCount; i++) {
+      conditions.push(
+        `instr(',' || replace(lower(genre), ', ', ',') || ',', ',' || lower(@genre_${i}) || ',') > 0`
+      );
+    }
+    genreClause = `AND (${conditions.join(` ${normMode} `)})`;
+  }
+
+  const sql = `
+    SELECT COUNT(*) AS count FROM torrents
+    WHERE status = 'active'
+      ${genreClause}
+      AND (@yearFrom IS NULL OR (year IS NOT NULL AND year >= @yearFrom))
+      AND (@yearTo IS NULL OR (year IS NOT NULL AND year <= @yearTo))
+  `;
+
+  stmt = db.prepare(sql);
+  countStmtCache.set(key, stmt);
+  return stmt;
+}
+
+function normalizeFilterParams(params = {}) {
+  let excludeId1 = 0;
+  let excludeId2 = 0;
+  let rawGenres = [];
+  let genreMode = 'OR';
+  let yearFrom = null;
+  let yearTo = null;
+
+  if (typeof params === 'number') {
+    excludeId1 = params;
+  } else if (typeof params === 'object' && params !== null) {
+    excludeId1 = params.excludeId1 ?? 0;
+    excludeId2 = params.excludeId2 ?? 0;
+
+    if (Array.isArray(params.genres)) {
+      rawGenres = params.genres;
+    } else if (typeof params.genres === 'string' && params.genres.trim()) {
+      rawGenres = params.genres.split(/[,/|;]/);
+    } else if (params.genre && typeof params.genre === 'string') {
+      rawGenres = [params.genre];
+    }
+
+    if (String(params.genreMode).toUpperCase() === 'AND') {
+      genreMode = 'AND';
+    }
+
+    const parseYear = (val) => {
+      if (val === null || val === undefined || val === '' || String(val).toLowerCase() === 'all') {
+        return null;
+      }
+      const num = parseInt(val, 10);
+      return Number.isInteger(num) && num > 0 ? num : null;
+    };
+
+    if (params.yearFrom !== undefined || params.yearTo !== undefined) {
+      yearFrom = parseYear(params.yearFrom);
+      yearTo = parseYear(params.yearTo);
+    } else if (params.year !== undefined) {
+      const y = parseYear(params.year);
+      yearFrom = y;
+      yearTo = y;
+    }
+  }
+
+  // Deduplicate and trim genres
+  const genres = Array.from(
+    new Set(
+      rawGenres
+        .map((g) => (typeof g === 'string' ? g.trim() : ''))
+        .filter((g) => g.length > 0 && g.toLowerCase() !== 'all')
+    )
+  );
+
+  // Normalize range ordering if both provided
+  if (yearFrom !== null && yearTo !== null && yearFrom > yearTo) {
+    const tmp = yearFrom;
+    yearFrom = yearTo;
+    yearTo = tmp;
+  }
+
+  return { excludeId1, excludeId2, genres, genreMode, yearFrom, yearTo };
+}
 
 export const statements = {
   insertTorrent: db.prepare(`
@@ -60,20 +181,21 @@ export const statements = {
   `),
   pickRandomActive: {
     get: (params = {}) => {
-      if (typeof params === 'object' && params !== null) {
-        return pickActiveStmt.get({
-          excludeId1: params.excludeId1 ?? 0,
-          excludeId2: params.excludeId2 ?? 0,
-          genre: params.genre ?? null,
-          year: params.year ?? null
-        });
+      const normalized = normalizeFilterParams(params);
+      const stmt = getPickActiveStmt(normalized.genres.length, normalized.genreMode);
+
+      const queryParams = {
+        excludeId1: normalized.excludeId1,
+        excludeId2: normalized.excludeId2,
+        yearFrom: normalized.yearFrom,
+        yearTo: normalized.yearTo
+      };
+
+      for (let i = 0; i < normalized.genres.length; i++) {
+        queryParams[`genre_${i}`] = normalized.genres[i];
       }
-      return pickActiveStmt.get({
-        excludeId1: params ?? 0,
-        excludeId2: 0,
-        genre: null,
-        year: null
-      });
+
+      return stmt.get(queryParams);
     }
   },
   markPlayed: db.prepare(`
@@ -92,19 +214,30 @@ export const statements = {
   countActive: db.prepare(`
     SELECT COUNT(*) AS count FROM torrents WHERE status = 'active'
   `),
-  countMatching: db.prepare(`
-    SELECT COUNT(*) AS count FROM torrents
-    WHERE status = 'active'
-      AND (@genre IS NULL OR @genre = '' OR lower(genre) LIKE '%' || lower(@genre) || '%')
-      AND (@year IS NULL OR @year = 0 OR year = @year)
-  `),
+  countMatching: {
+    get: (params = {}) => {
+      const normalized = normalizeFilterParams(params);
+      const stmt = getCountMatchingStmt(normalized.genres.length, normalized.genreMode);
+
+      const queryParams = {
+        yearFrom: normalized.yearFrom,
+        yearTo: normalized.yearTo
+      };
+
+      for (let i = 0; i < normalized.genres.length; i++) {
+        queryParams[`genre_${i}`] = normalized.genres[i];
+      }
+
+      return stmt.get(queryParams);
+    }
+  },
   getDistinctGenres() {
     const rows = rawGenresStmt.all();
     const set = new Set();
     for (const r of rows) {
       if (!r.genre) continue;
-      const parts = r.genre.split(/[,/;|]/).map((s) => s.trim()).filter(Boolean);
-      for (const p of parts) set.add(p);
+      const list = normalizeGenreList(r.genre);
+      for (const g of list) set.add(g);
     }
     return Array.from(set).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
   },

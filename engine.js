@@ -15,8 +15,10 @@ export class RadioEngine {
     this.nextSlot = null;
     this.isPrefetching = false;
     this.currentFilter = {
-      genre: null,
-      year: null
+      genres: [],
+      genreMode: 'OR',
+      yearFrom: null,
+      yearTo: null
     };
 
     this.client.on('error', (err) => {
@@ -73,33 +75,112 @@ export class RadioEngine {
     return this.getStatus();
   }
 
-  async setFilter({ genre = null, year = null }) {
-    const normalizedGenre =
-      genre && String(genre).trim() && String(genre).trim().toLowerCase() !== 'all'
-        ? String(genre).trim()
-        : null;
-    const parsedYear =
-      year && String(year).trim().toLowerCase() !== 'all' ? parseInt(year, 10) : null;
-    const normalizedYear = Number.isInteger(parsedYear) && parsedYear > 0 ? parsedYear : null;
-
-    const changed =
-      this.currentFilter.genre !== normalizedGenre || this.currentFilter.year !== normalizedYear;
-    this.currentFilter = { genre: normalizedGenre, year: normalizedYear };
-
-    if (changed) {
-      console.log(
-        `[Engine] Filter changed: genre="${this.currentFilter.genre ?? 'all'}", year="${this.currentFilter.year ?? 'all'}"`
-      );
-      // Invalidate prefetch slot since it was prepared under the old filter
-      if (this.nextSlot) {
-        await this.#destroySlot(this.nextSlot);
-        this.nextSlot = null;
-      }
-      // Skip to a track matching the new filter
-      return await this.skip(false);
+  async setFilter({
+    genres = null,
+    genre = null,
+    genreMode = 'OR',
+    yearFrom = null,
+    yearTo = null,
+    year = null
+  } = {}) {
+    let targetGenres = [];
+    if (Array.isArray(genres)) {
+      targetGenres = genres;
+    } else if (typeof genres === 'string' && genres.trim()) {
+      targetGenres = genres.split(/[,/|;]/);
+    } else if (genre && typeof genre === 'string') {
+      targetGenres = [genre];
     }
 
-    return this.getStatus();
+    // Clean, trim, and deduplicate
+    targetGenres = Array.from(
+      new Set(
+        targetGenres
+          .map((g) => (typeof g === 'string' ? g.trim() : ''))
+          .filter((g) => g.length > 0 && g.toLowerCase() !== 'all')
+      )
+    ).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+
+    const targetMode = String(genreMode).toUpperCase() === 'AND' ? 'AND' : 'OR';
+
+    const parseYear = (val) => {
+      if (val === null || val === undefined || val === '' || String(val).toLowerCase() === 'all') {
+        return null;
+      }
+      const num = parseInt(val, 10);
+      return Number.isInteger(num) && num > 0 ? num : null;
+    };
+
+    let targetYearFrom = parseYear(yearFrom !== undefined ? yearFrom : year);
+    let targetYearTo = parseYear(yearTo !== undefined ? yearTo : year);
+
+    if (targetYearFrom !== null && targetYearTo !== null && targetYearFrom > targetYearTo) {
+      const tmp = targetYearFrom;
+      targetYearFrom = targetYearTo;
+      targetYearTo = tmp;
+    }
+
+    const changed =
+      targetMode !== this.currentFilter.genreMode ||
+      targetYearFrom !== this.currentFilter.yearFrom ||
+      targetYearTo !== this.currentFilter.yearTo ||
+      targetGenres.length !== this.currentFilter.genres.length ||
+      targetGenres.some((g, i) => g !== this.currentFilter.genres[i]);
+
+    if (!changed) {
+      return this.getStatus();
+    }
+
+    // Pre-check if at least 1 torrent matches the requested filter before applying
+    const matching = statements.countMatching.get({
+      genres: targetGenres,
+      genreMode: targetMode,
+      yearFrom: targetYearFrom,
+      yearTo: targetYearTo
+    });
+
+    if (!matching || matching.count === 0) {
+      const descParts = [];
+      if (targetGenres.length > 0) {
+        descParts.push(`genres=[${targetGenres.join(', ')}] (${targetMode})`);
+      }
+      if (targetYearFrom || targetYearTo) {
+        descParts.push(`years=${targetYearFrom ?? 'any'}-${targetYearTo ?? 'any'}`);
+      }
+      throw new Error(`No active releases found matching filter (${descParts.join(', ') || 'none'}).`);
+    }
+
+    const previousFilter = {
+      genres: [...this.currentFilter.genres],
+      genreMode: this.currentFilter.genreMode,
+      yearFrom: this.currentFilter.yearFrom,
+      yearTo: this.currentFilter.yearTo
+    };
+
+    this.currentFilter = {
+      genres: targetGenres,
+      genreMode: targetMode,
+      yearFrom: targetYearFrom,
+      yearTo: targetYearTo
+    };
+
+    console.log(
+      `[Engine] Filter changed: genres=[${this.currentFilter.genres.join(', ')}] (${this.currentFilter.genreMode}), years=${this.currentFilter.yearFrom ?? 'any'}-${this.currentFilter.yearTo ?? 'any'} (${matching.count} matches)`
+    );
+
+    // Invalidate prefetch slot since it was prepared under the old filter
+    if (this.nextSlot) {
+      await this.#destroySlot(this.nextSlot);
+      this.nextSlot = null;
+    }
+
+    try {
+      return await this.skip(false);
+    } catch (err) {
+      console.error('[Engine] Failed to apply new filter, rolling back:', err.message);
+      this.currentFilter = previousFilter;
+      throw err;
+    }
   }
 
   getStatus() {
@@ -127,15 +208,21 @@ export class RadioEngine {
     const row = statements.pickRandomActive.get({
       excludeId1: currentId,
       excludeId2: nextId,
-      genre: this.currentFilter.genre,
-      year: this.currentFilter.year
+      genres: this.currentFilter.genres,
+      genreMode: this.currentFilter.genreMode,
+      yearFrom: this.currentFilter.yearFrom,
+      yearTo: this.currentFilter.yearTo
     });
 
     if (!row) {
-      const filterDesc = [
-        this.currentFilter.genre ? `genre="${this.currentFilter.genre}"` : null,
-        this.currentFilter.year ? `year=${this.currentFilter.year}` : null
-      ].filter(Boolean).join(', ') || 'none';
+      const descParts = [];
+      if (this.currentFilter.genres.length > 0) {
+        descParts.push(`genres=[${this.currentFilter.genres.join(', ')}] (${this.currentFilter.genreMode})`);
+      }
+      if (this.currentFilter.yearFrom || this.currentFilter.yearTo) {
+        descParts.push(`years=${this.currentFilter.yearFrom ?? 'min'}..${this.currentFilter.yearTo ?? 'max'}`);
+      }
+      const filterDesc = descParts.join(', ') || 'none';
       throw new Error(`No active torrents found matching active filter (${filterDesc}).`);
     }
 

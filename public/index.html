@@ -9,9 +9,9 @@
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
       background: #0d0d0f;
       color: #e4e4e7;
-      max-width: 680px;
-      margin: 3rem auto;
-      padding: 0 1.5rem;
+      max-width: 720px;
+      margin: 2.5rem auto;
+      padding: 0 1.25rem;
     }
     .card {
       background: #18181b;
@@ -19,23 +19,127 @@
       border-radius: 8px;
       padding: 1.5rem;
     }
-    h1 { font-size: 1.1rem; color: #a1a1aa; margin-top: 0; }
+    h1 { font-size: 1.1rem; color: #a1a1aa; margin-top: 0; letter-spacing: 0.05em; }
     #title { font-size: 1.2rem; font-weight: bold; color: #f4f4f5; margin: 0.5rem 0; }
-    #filename { color: #38bdf8; font-size: 0.95rem; margin-bottom: 1rem; word-break: break-all; }
-    .filters {
-      display: flex;
-      gap: 1rem;
-      margin-bottom: 1.25rem;
-      flex-wrap: wrap;
+    #filename { color: #38bdf8; font-size: 0.92rem; margin-bottom: 1rem; word-break: break-all; }
+
+    /* Filter Panel */
+    .filter-panel {
       background: #121215;
-      padding: 0.75rem 1rem;
+      border: 1px solid #27272a;
       border-radius: 6px;
+      padding: 1rem;
+      margin-bottom: 1.25rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.85rem;
+    }
+    .filter-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+    }
+    .filter-label {
+      font-size: 0.85rem;
+      color: #e4e4e7;
+      font-weight: 600;
+    }
+    .filter-badge {
+      font-size: 0.75rem;
+      background: #27272a;
+      color: #38bdf8;
+      padding: 0.15rem 0.5rem;
+      border-radius: 4px;
+      font-weight: normal;
+    }
+    .mode-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      font-size: 0.8rem;
+      color: #a1a1aa;
+    }
+    .mode-toggle {
+      display: inline-flex;
+      border-radius: 5px;
+      border: 1px solid #3f3f46;
+      overflow: hidden;
+    }
+    .mode-btn {
+      background: #27272a;
+      color: #a1a1aa;
+      border: none;
+      padding: 0.25rem 0.65rem;
+      font-size: 0.75rem;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .mode-btn.active {
+      background: #0284c7;
+      color: #ffffff;
+      font-weight: bold;
+    }
+
+    #genreSearch {
+      background: #1c1c20;
+      border: 1px solid #3f3f46;
+      color: #f4f4f5;
+      font-family: inherit;
+      font-size: 0.82rem;
+      padding: 0.4rem 0.7rem;
+      border-radius: 5px;
+      width: 100%;
+      box-sizing: border-box;
+      outline: none;
+    }
+    #genreSearch:focus { border-color: #38bdf8; }
+
+    .genre-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.35rem;
+      max-height: 125px;
+      overflow-y: auto;
+      padding: 0.4rem;
+      background: #17171c;
+      border-radius: 5px;
       border: 1px solid #27272a;
     }
-    .filter-item {
+    .genre-pills::-webkit-scrollbar { width: 6px; }
+    .genre-pills::-webkit-scrollbar-thumb { background: #3f3f46; border-radius: 3px; }
+
+    .genre-pill {
+      font-size: 0.75rem;
+      padding: 0.22rem 0.55rem;
+      border-radius: 4px;
+      background: #222228;
+      border: 1px solid #33333d;
+      color: #a1a1aa;
+      cursor: pointer;
+      user-select: none;
+      transition: all 0.12s ease;
+      white-space: nowrap;
+    }
+    .genre-pill:hover {
+      background: #2a2a32;
+      color: #f4f4f5;
+      border-color: #52525b;
+    }
+    .genre-pill.selected {
+      background: #0369a1;
+      border-color: #38bdf8;
+      color: #f0f9ff;
+      font-weight: 600;
+    }
+
+    /* Year Range */
+    .year-row {
       display: flex;
       align-items: center;
-      gap: 0.5rem;
+      gap: 0.6rem;
+      flex-wrap: wrap;
       font-size: 0.85rem;
       color: #a1a1aa;
     }
@@ -43,60 +147,132 @@
       background: #27272a;
       color: #f4f4f5;
       border: 1px solid #3f3f46;
-      padding: 0.4rem 0.7rem;
+      padding: 0.35rem 0.65rem;
       border-radius: 5px;
       font-family: inherit;
-      font-size: 0.85rem;
+      font-size: 0.82rem;
       cursor: pointer;
       outline: none;
     }
     select:focus { border-color: #38bdf8; }
+
+    /* Action bar */
+    .filter-actions {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      padding-top: 0.5rem;
+      border-top: 1px solid #222226;
+    }
+    .filter-stats {
+      font-size: 0.8rem;
+      color: #38bdf8;
+    }
+    .btn-row {
+      display: flex;
+      gap: 0.5rem;
+    }
+
     .meta {
       display: flex;
-      gap: 1.25rem;
-      font-size: 0.85rem;
+      gap: 1.1rem;
+      font-size: 0.82rem;
       color: #a1a1aa;
       margin-bottom: 1.25rem;
       flex-wrap: wrap;
     }
+    .meta strong { color: #e4e4e7; }
     audio { width: 100%; margin-bottom: 1.25rem; }
     .controls { display: flex; gap: 0.75rem; }
     button {
       background: #27272a;
       color: #f4f4f5;
       border: 1px solid #3f3f46;
-      padding: 0.6rem 1.1rem;
+      padding: 0.55rem 1rem;
       border-radius: 6px;
       cursor: pointer;
       font-family: inherit;
+      font-size: 0.85rem;
+      transition: background 0.15s ease;
     }
     button:hover:not(:disabled) { background: #3f3f46; }
     button:disabled { opacity: 0.5; cursor: not-allowed; }
+    button.primary {
+      background: #0284c7;
+      border-color: #0369a1;
+      color: #ffffff;
+      font-weight: 600;
+    }
+    button.primary:hover:not(:disabled) { background: #0369a1; }
+    button.small {
+      padding: 0.25rem 0.55rem;
+      font-size: 0.75rem;
+      border-radius: 4px;
+    }
     button.ban { border-color: #7f1d1d; color: #fca5a5; }
     button.ban:hover:not(:disabled) { background: #450a0a; }
+
+    .active-filter-summary {
+      font-size: 0.78rem;
+      color: #71717a;
+      margin-top: -0.5rem;
+      margin-bottom: 1rem;
+      word-break: break-all;
+    }
+    .active-filter-summary span { color: #a1a1aa; }
   </style>
 </head>
 <body>
   <div class="card">
     <h1>TORRENT RADIO // P2P STREAM</h1>
 
-    <div class="filters">
-      <div class="filter-item">
-        <label for="genreSelect">Genre:</label>
-        <select id="genreSelect">
-          <option value="">All Genres</option>
-        </select>
+    <div class="filter-panel">
+      <div class="filter-header">
+        <div class="filter-label">
+          Genres <span id="genreCountBadge" class="filter-badge">All</span>
+        </div>
+        <div class="mode-group">
+          <span>Combine:</span>
+          <div class="mode-toggle">
+            <button type="button" class="mode-btn active" id="modeOR">OR (Any)</button>
+            <button type="button" class="mode-btn" id="modeAND">AND (All)</button>
+          </div>
+          <button type="button" class="small" id="clearGenresBtn">Clear</button>
+        </div>
       </div>
-      <div class="filter-item">
-        <label for="yearSelect">Year:</label>
-        <select id="yearSelect">
-          <option value="">All Years</option>
+
+      <input type="text" id="genreSearch" placeholder="Filter genres list (e.g. Gabber, Breakcore, Speedcore)..." autocomplete="off" />
+
+      <div class="genre-pills" id="genrePills">
+        <!-- Dynamically populated canonical genres -->
+      </div>
+
+      <div class="year-row">
+        <label>Years:</label>
+        <select id="yearFrom">
+          <option value="">From (Any)</option>
         </select>
+        <span>to</span>
+        <select id="yearTo">
+          <option value="">To (Any)</option>
+        </select>
+        <button type="button" class="small" id="clearYearsBtn">Clear</button>
+      </div>
+
+      <div class="filter-actions">
+        <div class="filter-stats" id="filterStats">Loading matches...</div>
+        <div class="btn-row">
+          <button type="button" class="small" id="resetAllBtn">Reset All</button>
+          <button type="button" class="primary small" id="applyBtn">Apply Filter</button>
+        </div>
       </div>
     </div>
 
     <div id="title">Connecting to swarm...</div>
     <div id="filename">—</div>
+    <div class="active-filter-summary" id="activeFilterSummary">Active filter: <span>None (All Torrents)</span></div>
 
     <div class="meta">
       <span>Genre: <strong id="trackGenre">—</strong></span>
@@ -119,44 +295,230 @@
     const player = document.getElementById('player');
     const skipBtn = document.getElementById('skipBtn');
     const banBtn = document.getElementById('banBtn');
-    const genreSelect = document.getElementById('genreSelect');
-    const yearSelect = document.getElementById('yearSelect');
+    const applyBtn = document.getElementById('applyBtn');
+    const resetAllBtn = document.getElementById('resetAllBtn');
+    const clearGenresBtn = document.getElementById('clearGenresBtn');
+    const clearYearsBtn = document.getElementById('clearYearsBtn');
+    const modeOR = document.getElementById('modeOR');
+    const modeAND = document.getElementById('modeAND');
+    const genreSearch = document.getElementById('genreSearch');
+    const genrePills = document.getElementById('genrePills');
+    const yearFrom = document.getElementById('yearFrom');
+    const yearTo = document.getElementById('yearTo');
+    const filterStats = document.getElementById('filterStats');
+    const genreCountBadge = document.getElementById('genreCountBadge');
+    const activeFilterSummary = document.getElementById('activeFilterSummary');
+
+    let allGenres = [];
+    let allYears = [];
+    let selectedGenres = new Set();
+    let currentMode = 'OR';
+    let countDebounceTimer = null;
 
     function reloadStream() {
       player.src = `/api/stream?t=${Date.now()}`;
       player.play().catch(() => {});
     }
 
+    function updateBadge() {
+      if (selectedGenres.size === 0) {
+        genreCountBadge.textContent = 'All';
+      } else {
+        genreCountBadge.textContent = `${selectedGenres.size} selected`;
+      }
+    }
+
+    function renderGenrePills() {
+      const query = genreSearch.value.trim().toLowerCase();
+      genrePills.innerHTML = '';
+
+      let visibleCount = 0;
+      for (const g of allGenres) {
+        if (query && !g.toLowerCase().includes(query)) continue;
+        visibleCount++;
+
+        const pill = document.createElement('span');
+        pill.className = `genre-pill ${selectedGenres.has(g) ? 'selected' : ''}`;
+        pill.textContent = g;
+        pill.title = `Click to toggle ${g}`;
+        pill.addEventListener('click', () => {
+          if (selectedGenres.has(g)) {
+            selectedGenres.delete(g);
+            pill.classList.remove('selected');
+          } else {
+            selectedGenres.add(g);
+            pill.classList.add('selected');
+          }
+          updateBadge();
+          scheduleCountUpdate();
+        });
+        genrePills.appendChild(pill);
+      }
+
+      if (visibleCount === 0) {
+        const empty = document.createElement('span');
+        empty.style.color = '#71717a';
+        empty.style.fontSize = '0.75rem';
+        empty.style.padding = '0.3rem';
+        empty.textContent = 'No matching genres found';
+        genrePills.appendChild(empty);
+      }
+    }
+
+    function scheduleCountUpdate() {
+      clearTimeout(countDebounceTimer);
+      countDebounceTimer = setTimeout(updateMatchCount, 200);
+    }
+
+    async function updateMatchCount() {
+      try {
+        const res = await fetch('/api/filter/count', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            genres: Array.from(selectedGenres),
+            genreMode: currentMode,
+            yearFrom: yearFrom.value ? parseInt(yearFrom.value, 10) : null,
+            yearTo: yearTo.value ? parseInt(yearTo.value, 10) : null
+          })
+        });
+        const data = await res.json();
+        const count = data.count ?? 0;
+        filterStats.textContent = `${count.toLocaleString()} ${count === 1 ? 'release' : 'releases'} match`;
+        filterStats.style.color = count > 0 ? '#38bdf8' : '#f87171';
+        applyBtn.disabled = count === 0;
+      } catch (err) {
+        console.error('Count update error', err);
+      }
+    }
+
     async function loadFilters() {
       try {
         const res = await fetch('/api/filters');
         const data = await res.json();
+        allGenres = data.genres || [];
+        allYears = data.years || [];
 
-        // Populate Genres
-        const currentGenre = genreSelect.value || data.currentFilter?.genre || '';
-        genreSelect.innerHTML = '<option value="">All Genres</option>';
-        for (const g of data.genres) {
-          const opt = document.createElement('option');
-          opt.value = g;
-          opt.textContent = g;
-          if (g === currentGenre) opt.selected = true;
-          genreSelect.appendChild(opt);
+        // Restore server filter state if present
+        const cf = data.currentFilter || {};
+        if (Array.isArray(cf.genres)) {
+          selectedGenres = new Set(cf.genres);
+        }
+        currentMode = (cf.genreMode || 'OR').toUpperCase();
+        setMode(currentMode);
+
+        // Populate Years dropdowns
+        yearFrom.innerHTML = '<option value="">From (Any)</option>';
+        yearTo.innerHTML = '<option value="">To (Any)</option>';
+
+        for (const y of allYears) {
+          const opt1 = document.createElement('option');
+          opt1.value = y;
+          opt1.textContent = y;
+          if (cf.yearFrom && cf.yearFrom === y) opt1.selected = true;
+          yearFrom.appendChild(opt1);
+
+          const opt2 = document.createElement('option');
+          opt2.value = y;
+          opt2.textContent = y;
+          if (cf.yearTo && cf.yearTo === y) opt2.selected = true;
+          yearTo.appendChild(opt2);
         }
 
-        // Populate Years
-        const currentYear = yearSelect.value || (data.currentFilter?.year ? String(data.currentFilter.year) : '');
-        yearSelect.innerHTML = '<option value="">All Years</option>';
-        for (const y of data.years) {
-          const opt = document.createElement('option');
-          opt.value = y;
-          opt.textContent = y;
-          if (String(y) === String(currentYear)) opt.selected = true;
-          yearSelect.appendChild(opt);
-        }
+        updateBadge();
+        renderGenrePills();
+        updateMatchCount();
       } catch (e) {
         console.error('Filter options load error', e);
       }
     }
+
+    function setMode(mode) {
+      currentMode = mode === 'AND' ? 'AND' : 'OR';
+      if (currentMode === 'AND') {
+        modeAND.classList.add('active');
+        modeOR.classList.remove('active');
+      } else {
+        modeOR.classList.add('active');
+        modeAND.classList.remove('active');
+      }
+      scheduleCountUpdate();
+    }
+
+    modeOR.addEventListener('click', () => setMode('OR'));
+    modeAND.addEventListener('click', () => setMode('AND'));
+
+    genreSearch.addEventListener('input', () => {
+      renderGenrePills();
+    });
+
+    clearGenresBtn.addEventListener('click', () => {
+      selectedGenres.clear();
+      updateBadge();
+      renderGenrePills();
+      scheduleCountUpdate();
+    });
+
+    clearYearsBtn.addEventListener('click', () => {
+      yearFrom.value = '';
+      yearTo.value = '';
+      scheduleCountUpdate();
+    });
+
+    yearFrom.addEventListener('change', scheduleCountUpdate);
+    yearTo.addEventListener('change', scheduleCountUpdate);
+
+    async function applyFilters() {
+      const genres = Array.from(selectedGenres);
+      const genreMode = currentMode;
+      const yFrom = yearFrom.value ? parseInt(yearFrom.value, 10) : null;
+      const yTo = yearTo.value ? parseInt(yearTo.value, 10) : null;
+
+      document.getElementById('title').textContent = 'Applying filter...';
+      skipBtn.disabled = true;
+      banBtn.disabled = true;
+      applyBtn.disabled = true;
+
+      try {
+        const res = await fetch('/api/filter', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            genres,
+            genreMode,
+            yearFrom: yFrom,
+            yearTo: yTo
+          })
+        });
+
+        if (!res.ok) {
+          const err = await res.json();
+          alert(err.error || 'Failed to apply filter');
+        } else {
+          await refreshStatus();
+          reloadStream();
+        }
+      } catch (e) {
+        console.error('Failed to set filter', e);
+      } finally {
+        skipBtn.disabled = false;
+        banBtn.disabled = false;
+        applyBtn.disabled = false;
+      }
+    }
+
+    applyBtn.addEventListener('click', applyFilters);
+
+    resetAllBtn.addEventListener('click', async () => {
+      selectedGenres.clear();
+      setMode('OR');
+      yearFrom.value = '';
+      yearTo.value = '';
+      genreSearch.value = '';
+      updateBadge();
+      renderGenrePills();
+      await applyFilters();
+    });
 
     async function refreshStatus() {
       try {
@@ -170,41 +532,21 @@
         document.getElementById('speed').textContent = `${(data.downloadSpeed / 1024).toFixed(1)} KB/s`;
         document.getElementById('progress').textContent = `${data.progress}%`;
         document.getElementById('next').textContent = data.nextTrackReady ? 'Ready' : 'Prefetching...';
+
+        // Render active filter summary
+        const cf = data.currentFilter || {};
+        const parts = [];
+        if (cf.genres && cf.genres.length > 0) {
+          parts.push(`genres: [${cf.genres.join(', ')}] (${cf.genreMode || 'OR'})`);
+        }
+        if (cf.yearFrom || cf.yearTo) {
+          parts.push(`years: ${cf.yearFrom ?? 'any'}..${cf.yearTo ?? 'any'}`);
+        }
+        activeFilterSummary.innerHTML = `Active filter: <span>${parts.length > 0 ? parts.join(' | ') : 'None (All Torrents)'}</span>`;
       } catch (e) {
         console.error('Status poll error', e);
       }
     }
-
-    async function onFilterChange() {
-      const genre = genreSelect.value || null;
-      const year = yearSelect.value ? parseInt(yearSelect.value, 10) : null;
-      document.getElementById('title').textContent = 'Applying filter...';
-      skipBtn.disabled = true;
-      banBtn.disabled = true;
-
-      try {
-        const res = await fetch('/api/filter', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ genre, year })
-        });
-        if (!res.ok) {
-          const err = await res.json();
-          alert(err.error || 'Failed to apply filter');
-        } else {
-          await refreshStatus();
-          reloadStream();
-        }
-      } catch (e) {
-        console.error('Failed to set filter', e);
-      } finally {
-        skipBtn.disabled = false;
-        banBtn.disabled = false;
-      }
-    }
-
-    genreSelect.addEventListener('change', onFilterChange);
-    yearSelect.addEventListener('change', onFilterChange);
 
     async function triggerAction(endpoint) {
       skipBtn.disabled = true;

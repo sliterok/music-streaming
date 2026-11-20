@@ -90,13 +90,30 @@ app.get('/api/filters', (req, res) => {
   });
 });
 
-app.post('/api/filter', async (req, res) => {
+app.post('/api/filter/count', (req, res) => {
   try {
-    const { genre, year } = req.body || {};
-    const status = await engine.setFilter({ genre, year });
-    res.json(status);
+    const { genres, genre, genreMode, yearFrom, yearTo, year } = req.body || {};
+    const result = statements.countMatching.get({
+      genres,
+      genre,
+      genreMode,
+      yearFrom,
+      yearTo,
+      year
+    });
+    res.json(result);
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/filter', async (req, res) => {
+  try {
+    const { genres, genre, genreMode, yearFrom, yearTo, year } = req.body || {};
+    const status = await engine.setFilter({ genres, genre, genreMode, yearFrom, yearTo, year });
+    res.json(status);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
   }
 });
 
