@@ -934,17 +934,14 @@
 
       /* Main Transport Controls */
       .transport-bar {
-        display: grid;
-        grid-template-columns: 1fr auto 1fr;
+        position: relative;
+        display: flex;
         align-items: center;
-        gap: 1rem;
+        justify-content: center;
         padding-top: 0.25rem;
       }
       .transport-left {
-        display: flex;
-        align-items: center;
-        gap: 0.45rem;
-        flex-wrap: wrap;
+        display: none;
       }
       .transport-center {
         display: flex;
@@ -953,10 +950,10 @@
         gap: 0.75rem;
       }
       .transport-right {
+        position: absolute;
+        right: 0;
         display: flex;
         align-items: center;
-        justify-content: flex-end;
-        gap: 0.55rem;
       }
 
       .play-fab {
@@ -1053,6 +1050,7 @@
         text-align: center;
       }
 
+      /* Volume & Hover Popup */
       .volume-group {
         display: inline-flex;
         align-items: center;
@@ -1067,6 +1065,76 @@
         accent-color: var(--accent);
         cursor: pointer;
         height: 4px;
+      }
+      .volume-control-wrap {
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .volume-control-wrap::after {
+        content: '';
+        position: absolute;
+        bottom: 100%;
+        left: -12px;
+        right: -12px;
+        height: 16px;
+      }
+      .volume-popup {
+        position: absolute;
+        bottom: calc(100% + 10px);
+        left: 50%;
+        transform: translateX(-50%) translateY(8px);
+        background: rgba(18, 18, 26, 0.95);
+        backdrop-filter: blur(16px);
+        -webkit-backdrop-filter: blur(16px);
+        border: 1px solid var(--border-subtle);
+        border-radius: 18px;
+        padding: 10px 8px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 8px;
+        box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55), 0 0 1px rgba(255, 255, 255, 0.15);
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity 0.18s cubic-bezier(0.16, 1, 0.3, 1), transform 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+        z-index: 60;
+      }
+      .volume-control-wrap:hover .volume-popup,
+      .volume-control-wrap:focus-within .volume-popup,
+      .volume-popup:hover {
+        opacity: 1;
+        pointer-events: auto;
+        transform: translateX(-50%) translateY(0);
+      }
+      .volume-val-badge {
+        font-size: 0.72rem;
+        font-family: var(--font-mono);
+        font-weight: 600;
+        color: var(--text-secondary);
+        user-select: none;
+      }
+      .volume-slider-vertical {
+        -webkit-appearance: slider-vertical;
+        appearance: slider-vertical;
+        writing-mode: vertical-lr;
+        direction: rtl;
+        width: 6px;
+        height: 96px;
+        cursor: pointer;
+        accent-color: var(--accent);
+      }
+
+      /* Track Identity Details */
+      .track-artist-name {
+        font-size: 1.05rem;
+        font-weight: 550;
+        color: var(--text-secondary);
+        line-height: 1.3;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
       }
 
       /* Telemetry Strip */
@@ -1098,7 +1166,8 @@
         color: var(--accent);
       }
 
-      /* Current Release Tracklist Panel */
+      /* Release Card & Tracklist Panel */
+      .release-card,
       .tracklist-panel {
         background: var(--bg-surface);
         border: 1px solid var(--border-subtle);
@@ -1107,13 +1176,64 @@
         display: block;
         animation: viewFade 0.15s ease;
       }
+      .release-card-head,
       .tracklist-panel-head {
         display: flex;
         justify-content: space-between;
         align-items: center;
+        gap: 1rem;
         padding: 0.85rem 1.15rem;
         border-bottom: 1px solid var(--border-subtle);
         background: rgba(255, 255, 255, 0.02);
+        flex-wrap: wrap;
+      }
+      .release-info-col {
+        display: flex;
+        flex-direction: column;
+        gap: 0.35rem;
+        min-width: 0;
+        flex: 1;
+      }
+      .release-title-row {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        min-width: 0;
+      }
+      .release-head-icon {
+        flex-shrink: 0;
+      }
+      .release-primary-title {
+        font-size: 0.98rem;
+        font-weight: 650;
+        color: #fff;
+        line-height: 1.3;
+        margin: 0;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .release-meta-pills {
+        display: flex;
+        align-items: center;
+        gap: 0.4rem;
+        flex-wrap: wrap;
+      }
+      .release-icon-actions {
+        display: flex;
+        align-items: center;
+        gap: 0.4rem;
+        flex-shrink: 0;
+      }
+      .btn-fav-album {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.35rem;
+        padding: 0 0.55rem;
+        width: auto;
+        min-width: 32px;
+        font-size: 0.76rem;
+        font-weight: 600;
       }
       .tracklist-panel-title {
         font-size: 0.88rem;
@@ -2033,8 +2153,19 @@
           gap: 0.65rem;
         }
         .transport-right,
-        .volume-group {
+        .volume-group,
+        .volume-control-wrap {
           display: none !important;
+        }
+        .track-artist-name {
+          font-size: 0.84rem;
+        }
+        .release-card-head {
+          padding: 0.65rem 0.85rem;
+          gap: 0.5rem;
+        }
+        .release-primary-title {
+          font-size: 0.88rem;
         }
         .play-fab {
           width: 48px;
@@ -2058,7 +2189,8 @@
           gap: 0.4rem;
           justify-content: center;
         }
-        .tracklist-panel {
+        .tracklist-panel,
+        .release-card {
           margin-top: 0.45rem;
         }
         .tracklist-items {
@@ -2069,27 +2201,63 @@
         }
       }
 
-      /* 4K & Ultra-HD Display Scaling */
+      /* 4K & Ultra-HD Display Scaling (~125%) */
       @media (min-width: 2400px) {
+        :root {
+          --dock-h: 96px;
+        }
         html {
-          font-size: 19px;
+          font-size: 20px;
+        }
+        .dock-art {
+          width: 58px;
+          height: 58px;
+          border-radius: 10px;
+        }
+        .dock-title {
+          font-size: 1.05rem;
+        }
+        .dock-sub {
+          font-size: 0.9rem;
+        }
+        .dock-play {
+          width: 48px;
+          height: 48px;
         }
         .mini-progress-track {
           height: 6px;
         }
         .mini-progress-track:hover {
-          height: 9px;
+          height: 10px;
         }
       }
       @media (min-width: 3200px) {
+        :root {
+          --dock-h: 114px;
+        }
         html {
-          font-size: 22px;
+          font-size: 24px;
+        }
+        .dock-art {
+          width: 68px;
+          height: 68px;
+          border-radius: 12px;
+        }
+        .dock-title {
+          font-size: 1.15rem;
+        }
+        .dock-sub {
+          font-size: 0.98rem;
+        }
+        .dock-play {
+          width: 56px;
+          height: 56px;
         }
         .mini-progress-track {
           height: 8px;
         }
         .mini-progress-track:hover {
-          height: 12px;
+          height: 14px;
         }
       }
     </style>
@@ -2392,102 +2560,7 @@
                         </svg>
                       </button>
                     </div>
-                    <div class="track-release-subtitle" id="trackTitle">—</div>
-
-                    <div class="track-meta-pills">
-                      <span class="meta-tag"
-                        >Genre: <strong id="trackGenre">—</strong></span
-                      >
-                      <span class="meta-tag"
-                        >Years: <strong id="trackYear">—</strong></span
-                      >
-                    </div>
-
-                    <div class="release-icon-actions" role="toolbar" aria-label="Release Actions">
-                      <button
-                        type="button"
-                        class="btn-icon-tool btn-fav-album"
-                        id="favReleaseBtn"
-                        title="Like Release / Album (A)"
-                        aria-label="Like Release / Album"
-                      >
-                        <svg
-                          viewBox="0 0 24 24"
-                          width="16"
-                          height="16"
-                          fill="none"
-                          stroke="currentColor"
-                          stroke-width="2"
-                        >
-                          <circle cx="12" cy="12" r="10" />
-                          <circle cx="12" cy="12" r="3" />
-                        </svg>
-                      </button>
-                      <button
-                        type="button"
-                        class="btn-icon-tool btn-tool-ban"
-                        id="banBtn"
-                        title="Ban Release from Rotation (B)"
-                        aria-label="Ban Release from Rotation"
-                      >
-                        <svg
-                          viewBox="0 0 24 24"
-                          width="16"
-                          height="16"
-                          fill="none"
-                          stroke="currentColor"
-                          stroke-width="2"
-                        >
-                          <circle cx="12" cy="12" r="10" />
-                          <line x1="4.93" y1="4.93" x2="19.07" y2="19.07" />
-                        </svg>
-                      </button>
-                      <button
-                        type="button"
-                        class="btn-icon-tool"
-                        id="copyCurrentMagnetBtn"
-                        style="display: none"
-                        title="Copy Magnet Link"
-                        aria-label="Copy Magnet Link"
-                      >
-                        <svg
-                          viewBox="0 0 24 24"
-                          width="16"
-                          height="16"
-                          fill="none"
-                          stroke="currentColor"
-                          stroke-width="2"
-                        >
-                          <path
-                            d="M6 15V4h4v11a2 2 0 0 0 4 0V4h4v11a6 6 0 0 1-12 0z"
-                          />
-                        </svg>
-                      </button>
-                      <a
-                        id="openCurrentMagnetLink"
-                        href="#"
-                        target="_blank"
-                        class="btn-icon-tool"
-                        style="display: none"
-                        title="Open in Torrent Client (↗)"
-                        aria-label="Open in Torrent Client"
-                      >
-                        <svg
-                          viewBox="0 0 24 24"
-                          width="16"
-                          height="16"
-                          fill="none"
-                          stroke="currentColor"
-                          stroke-width="2"
-                        >
-                          <path
-                            d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"
-                          />
-                          <polyline points="15 3 21 3 21 9" />
-                          <line x1="10" y1="14" x2="21" y2="3" />
-                        </svg>
-                      </a>
-                    </div>
+                    <div class="track-artist-name" id="trackArtist">—</div>
                   </div>
                 </div>
 
@@ -2594,7 +2667,22 @@
                   </div>
 
                   <div class="transport-right desktop-only">
-                    <div class="volume-group">
+                    <div class="volume-control-wrap" id="volumeControlWrap">
+                      <div class="volume-popup" id="volumePopup">
+                        <span class="volume-val-badge" id="volumeValBadge">90%</span>
+                        <input
+                          type="range"
+                          id="volumeSlider"
+                          class="volume-slider-vertical"
+                          min="0"
+                          max="1"
+                          step="0.02"
+                          value="0.9"
+                          orient="vertical"
+                          title="Volume (↑ / ↓)"
+                          aria-label="Volume"
+                        />
+                      </div>
                       <button
                         type="button"
                         class="btn btn-icon-sm btn-ghost"
@@ -2614,17 +2702,6 @@
                           <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
                         </svg>
                       </button>
-                      <input
-                        type="range"
-                        id="volumeSlider"
-                        class="volume-slider"
-                        min="0"
-                        max="1"
-                        step="0.02"
-                        value="0.9"
-                        title="Volume (↑ / ↓)"
-                        aria-label="Volume"
-                      />
                     </div>
                   </div>
                 </div>
@@ -2656,25 +2733,76 @@
                 </div>
               </div>
 
-              <!-- Embedded Release Tracklist (Always Open) -->
-              <div class="tracklist-panel" id="currentReleaseDrawer">
-                <div class="tracklist-panel-head">
-                  <div class="tracklist-panel-title">
-                    <svg
-                      width="15"
-                      height="15"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="var(--accent)"
-                      stroke-width="2"
-                    >
-                      <path d="M9 18V5l12-2v13" />
-                      <circle cx="6" cy="18" r="3" />
-                      <circle cx="18" cy="16" r="3" />
-                    </svg>
-                    <span>Tracks in Current Release</span>
+              <!-- Embedded Release Card & Tracklist -->
+              <div class="release-card" id="currentReleaseDrawer">
+                <div class="release-card-head">
+                  <div class="release-info-col">
+                    <div class="release-title-row">
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2" class="release-head-icon">
+                        <circle cx="12" cy="12" r="10" />
+                        <circle cx="12" cy="12" r="3" />
+                      </svg>
+                      <h2 class="release-primary-title" id="trackTitle">—</h2>
+                    </div>
+                    <div class="release-meta-pills">
+                      <span class="meta-tag">Genre: <strong id="trackGenre">—</strong></span>
+                      <span class="meta-tag">Years: <strong id="trackYear">—</strong></span>
+                    </div>
                   </div>
-                  <div class="tracklist-panel-actions">
+
+                  <div class="release-icon-actions" role="toolbar" aria-label="Release Actions">
+                    <button
+                      type="button"
+                      class="btn-icon-tool btn-fav-album"
+                      id="favReleaseBtn"
+                      title="Like Release / Album (A)"
+                      aria-label="Like Release / Album"
+                    >
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                        <circle cx="12" cy="12" r="10" />
+                        <circle cx="12" cy="12" r="3" />
+                      </svg>
+                      <span>Album</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="btn-icon-tool btn-tool-ban"
+                      id="banBtn"
+                      title="Ban Release from Rotation (B)"
+                      aria-label="Ban Release from Rotation"
+                    >
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                        <circle cx="12" cy="12" r="10" />
+                        <line x1="4.93" y1="4.93" x2="19.07" y2="19.07" />
+                      </svg>
+                    </button>
+                    <button
+                      type="button"
+                      class="btn-icon-tool"
+                      id="copyCurrentMagnetBtn"
+                      style="display: none"
+                      title="Copy Magnet Link"
+                      aria-label="Copy Magnet Link"
+                    >
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                        <path d="M6 15V4h4v11a2 2 0 0 0 4 0V4h4v11a6 6 0 0 1-12 0z" />
+                      </svg>
+                    </button>
+                    <a
+                      id="openCurrentMagnetLink"
+                      href="#"
+                      target="_blank"
+                      class="btn-icon-tool"
+                      style="display: none"
+                      title="Open in Torrent Client (↗)"
+                      aria-label="Open in Torrent Client"
+                    >
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                        <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+                        <polyline points="15 3 21 3 21 9" />
+                        <line x1="10" y1="14" x2="21" y2="3" />
+                      </svg>
+                    </a>
                     <button
                       type="button"
                       class="btn btn-xs"
@@ -3011,6 +3139,7 @@
           >
             <div class="dock-art">
               <img
+                id="dockArtImg"
                 src="/api/artwork?size=128"
                 alt=""
                 onerror="this.style.display = 'none'"
@@ -3364,6 +3493,7 @@
 
       // Mini dock elements
       const dockTrackTrigger = document.getElementById("dockTrackTrigger");
+      const dockArtImg = document.getElementById("dockArtImg");
       const dockTrackTitle = document.getElementById("dockTrackTitle");
       const dockTrackSub = document.getElementById("dockTrackSub");
       const dockPlayBtn = document.getElementById("dockPlayBtn");
@@ -3439,8 +3569,9 @@
         "currentReleaseDrawer",
       );
       const currentTracksList = document.getElementById("currentTracksList");
-      const artworkImg = document.getElementById("artworkImg");
       const artworkFallback = document.getElementById("artworkFallback");
+      const trackArtist = document.getElementById("trackArtist");
+      const volumeValBadge = document.getElementById("volumeValBadge");
 
       // Waveform
       const waveformBarsWrap = document.getElementById("waveformBarsWrap");
@@ -3620,6 +3751,9 @@
         if (v > 0) state.lastVolume = v;
         volumeSlider.value = v;
         dockVolumeSlider.value = v;
+        if (volumeValBadge) {
+          volumeValBadge.textContent = `${Math.round(v * 100)}%`;
+        }
         if (v === 0) {
           volumeIcon.innerHTML =
             '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/>';
@@ -4188,14 +4322,14 @@
 
       function updateMediaSessionMetadata(track) {
         if (!("mediaSession" in navigator) || !track) return;
-        const title = track.filename || track.title || "Torrent Radio";
-        const artist = track.title || "Electronic Radio";
+        const title = track.trackTitle || track.filename || track.title || "Torrent Radio";
+        const artist = track.trackArtist || track.releaseTitle || track.title || "Electronic Radio";
         const yr = track.year_start
           ? track.year_start === track.year_end
             ? track.year_start
             : `${track.year_start}–${track.year_end}`
           : track.year || "Various";
-        const album = track.genre ? `${track.genre} (${yr})` : "Torrent Radio";
+        const album = track.releaseTitle || track.title || (track.genre ? `${track.genre} (${yr})` : "Torrent Radio");
 
         const artwork = track.coverUrl
           ? [{ src: track.coverUrl, sizes: "512x512", type: "image/jpeg" }]
@@ -4303,16 +4437,20 @@
         if (!data) return;
         state.currentTrack = data;
 
-        const displayTrack =
-          data.filename || data.title || "Connecting to radio stream...";
-        const displayRelease = data.filename
-          ? data.title || "—"
-          : "Waiting for track metadata...";
+        const songTitle =
+          data.trackTitle || data.filename || "Connecting to radio stream...";
+        const artistName = data.trackArtist || (data.filename ? "—" : "...");
+        const releaseTitle = data.releaseTitle || data.title || "—";
 
-        trackFilename.textContent = displayTrack;
-        trackTitle.textContent = displayRelease;
-        dockTrackTitle.textContent = displayTrack;
-        dockTrackSub.textContent = displayRelease;
+        if (trackFilename) trackFilename.textContent = songTitle;
+        if (trackArtist) trackArtist.textContent = artistName;
+        if (trackTitle) trackTitle.textContent = releaseTitle;
+        if (dockTrackTitle) dockTrackTitle.textContent = songTitle;
+        if (dockTrackSub) {
+          dockTrackSub.textContent = (artistName && artistName !== "—")
+            ? `${artistName} • ${releaseTitle}`
+            : releaseTitle;
+        }
 
         trackGenre.textContent = data.genre || "—";
         const yrStart = data.year_start || data.year;
@@ -4457,10 +4595,26 @@
             };
             artworkImg.src = targetUrl;
           }
-        } else if (artworkImg) {
-          artworkImg.style.display = "none";
-          artworkImg.removeAttribute("data-loaded-url");
-          if (artworkFallback) artworkFallback.style.display = "flex";
+          if (dockArtImg && dockArtImg.getAttribute("data-loaded-url") !== targetUrl) {
+            dockArtImg.setAttribute("data-loaded-url", targetUrl);
+            dockArtImg.onload = () => {
+              dockArtImg.style.display = "block";
+            };
+            dockArtImg.onerror = () => {
+              dockArtImg.style.display = "none";
+            };
+            dockArtImg.src = targetUrl;
+          }
+        } else {
+          if (artworkImg) {
+            artworkImg.style.display = "none";
+            artworkImg.removeAttribute("data-loaded-url");
+            if (artworkFallback) artworkFallback.style.display = "flex";
+          }
+          if (dockArtImg) {
+            dockArtImg.style.display = "none";
+            dockArtImg.removeAttribute("data-loaded-url");
+          }
         }
 
         // Auto-update Current Release Tracklist
@@ -5500,6 +5654,18 @@
       const clearYearRangeBtn = document.getElementById("clearYearRangeBtn");
 
       function renderConstructor() {
+        if (!state.constructor || typeof state.constructor !== "object") {
+          state.constructor = {
+            conjunction: "AND",
+            groups: [],
+            yearFrom: null,
+            yearTo: null,
+          };
+        }
+        if (!Array.isArray(state.constructor.groups)) {
+          state.constructor.groups = [];
+        }
+
         constructorContainer.innerHTML = "";
 
         if (state.constructor.groups.length === 0) {
@@ -5976,14 +6142,28 @@
           const userSettings = await userRes.json();
           if (userSettings?.filter_json) {
             try {
-              state.constructor = JSON.parse(userSettings.filter_json);
-              constructorConjunction.value =
-                state.constructor.conjunction || "AND";
-              if (state.constructor.yearFrom)
-                constructorYearFrom.value = state.constructor.yearFrom;
-              if (state.constructor.yearTo)
-                constructorYearTo.value = state.constructor.yearTo;
-            } catch {}
+              let parsed =
+                typeof userSettings.filter_json === "string"
+                  ? JSON.parse(userSettings.filter_json)
+                  : userSettings.filter_json;
+              if (parsed) {
+                if (parsed.genreConstructor) parsed = parsed.genreConstructor;
+                state.constructor = {
+                  conjunction: parsed.conjunction || "AND",
+                  groups: Array.isArray(parsed.groups) ? parsed.groups : [],
+                  yearFrom: parsed.yearFrom || null,
+                  yearTo: parsed.yearTo || null,
+                };
+                if (constructorConjunction)
+                  constructorConjunction.value = state.constructor.conjunction;
+                if (constructorYearFrom && state.constructor.yearFrom)
+                  constructorYearFrom.value = state.constructor.yearFrom;
+                if (constructorYearTo && state.constructor.yearTo)
+                  constructorYearTo.value = state.constructor.yearTo;
+              }
+            } catch (err) {
+              console.warn("Failed to parse filter_json", err);
+            }
           }
 
           renderConstructor();

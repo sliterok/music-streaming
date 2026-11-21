@@ -36,6 +36,27 @@ export function enhanceMagnet(magnet) {
   return m;
 }
 
+export function parseTrackFilename(filename, defaultArtist = '') {
+  if (!filename || typeof filename !== 'string') {
+    return { title: 'Unknown Track', artist: defaultArtist || '' };
+  }
+  let base = path.basename(filename, path.extname(filename));
+  base = base.replace(/_/g, ' ').trim();
+  base = base.replace(/^\s*\d{1,4}\s*[-–.]\s*/, '');
+  base = base.replace(/^\s*\d{1,4}\s+/, '');
+  const sepMatch = base.match(/^(.+?)\s*[-–]\s*(.+)$/);
+  if (sepMatch) {
+    return {
+      artist: sepMatch[1].trim() || defaultArtist || '',
+      title: sepMatch[2].trim() || base
+    };
+  }
+  return {
+    artist: defaultArtist || '',
+    title: base
+  };
+}
+
 export function pickTrackFromCandidates(candidates, options = {}) {
   if (!candidates || candidates.length === 0) return null;
 
@@ -579,6 +600,9 @@ export class UserPlaybackSession {
       slotId: slot?.id ?? null,
       dbId: slot?.dbId ?? null,
       title: slot?.title ?? (this.isInitializing ? 'Connecting to BitTorrent swarm...' : 'Idle'),
+      releaseTitle: slot?.releaseTitle || slot?.title || '—',
+      trackTitle: slot?.trackTitle || slot?.filename || (this.isInitializing ? 'Connecting to radio stream...' : 'Idle'),
+      trackArtist: slot?.trackArtist || '—',
       filename: slot?.filename ?? '',
       magnet,
       genre: slot?.genre ?? null,
@@ -803,6 +827,9 @@ export class RadioEngine {
           new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 5000))
         ]);
 
+        if (metadata.common?.title) slot.trackTitle = metadata.common.title;
+        if (metadata.common?.artist) slot.trackArtist = metadata.common.artist;
+
         if (metadata.common?.picture && metadata.common.picture.length > 0) {
           const pic = metadata.common.picture[0];
           const mime = pic.format || 'image/jpeg';
@@ -980,10 +1007,14 @@ export class RadioEngine {
           existingTorrent.select(picked._startPiece, headerEnd, 1);
         }
 
+        const parsed = parseTrackFilename(picked.name, row.title);
         const slot = {
           id: ++this.slotCounter,
           dbId: row.id,
           title: row.title,
+          releaseTitle: row.title,
+          trackTitle: parsed.title,
+          trackArtist: parsed.artist,
           genre: row.genre ?? null,
           year: row.year ?? null,
           year_start: row.year_start ?? row.year ?? null,
@@ -1076,10 +1107,14 @@ export class RadioEngine {
           torrent.select(selectedFile._startPiece, headerEnd, 1);
         }
 
+        const parsed = parseTrackFilename(selectedFile.name, row.title);
         const resultSlot = {
           id: ++this.slotCounter,
           dbId: row.id,
           title: row.title,
+          releaseTitle: row.title,
+          trackTitle: parsed.title,
+          trackArtist: parsed.artist,
           genre: row.genre ?? null,
           year: row.year ?? null,
           year_start: row.year_start ?? row.year ?? null,
