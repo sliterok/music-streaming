@@ -5,15 +5,58 @@ import fs from 'node:fs';
 import * as mm from 'music-metadata';
 import { statements, normalizeGenreQuery } from './db.js';
 
-const COVERS_DIR = path.resolve('data/covers');
-if (!fs.existsSync(COVERS_DIR)) {
-  try { fs.mkdirSync(COVERS_DIR, { recursive: true }); } catch {}
-}
-
 const AUDIO_EXTS = new Set(['.mp3', '.m4a', '.ogg', '.flac', '.opus', '.wav']);
 const MAX_FILE_BYTES = 500 * 1024 * 1024; // 500 MB cap
 const METADATA_TIMEOUT_MS = 12_000;
 const FIRST_FILE_DATA_TIMEOUT_MS = 20_000;
+
+export function scoreCoverFile(file, trackDir = '') {
+  const name = (file.name || '').toLowerCase();
+  const rawPath = (file.path || file.name || '').replace(/\\/g, '/').toLowerCase();
+  const fileDir = path.dirname(rawPath);
+  let score = 0;
+
+  // 1. Directory Proximity
+  if (trackDir && trackDir !== '.') {
+    if (fileDir === trackDir || fileDir.endsWith('/' + trackDir) || trackDir.endsWith('/' + fileDir)) {
+      score += 500;
+    } else if (!fileDir || fileDir === '.' || fileDir === '') {
+      score += 100; // In root folder
+    } else {
+      score -= 300; // In a different subfolder
+    }
+  } else {
+    if (!fileDir || fileDir === '.' || fileDir === '') {
+      score += 100;
+    }
+  }
+
+  // 2. Front vs Back / Secondary Keywords
+  const isFront = /\bfront\b|_front\b|-front\b|\(front\)/i.test(name) || /front/i.test(name);
+  const isBack = /\b(back|rear|inlay|inside|tray|spine|booklet|matrix|disc|cd\d*|label|scan)\b/i.test(name) ||
+                 /back|rear|inlay|inside|tray|spine|booklet/i.test(name);
+
+  if (isFront && !isBack) {
+    score += 250;
+  }
+  if (isBack) {
+    score -= 400;
+  }
+
+  if (/\bcover\b|_cover\b|-cover\b|\(cover\)/i.test(name) && !isBack) score += 90;
+  else if (/cover/i.test(name) && !isBack) score += 45;
+
+  if (/\bfolder\b|_folder\b|-folder\b/i.test(name) && !isBack) score += 80;
+  else if (/folder/i.test(name) && !isBack) score += 40;
+
+  if (/\b(album|artwork|art)\b/i.test(name) && !isBack) score += 35;
+
+  // File size sanity check
+  if (file.length >= 25 * 1024 && file.length <= 8 * 1024 * 1024) score += 20;
+  if (/thumb|mini|small/i.test(name)) score -= 150;
+
+  return score;
+}
 
 export const PUBLIC_UDP_TRACKERS = [
   'udp://tracker.opentrackr.org:1337/announce',
@@ -624,7 +667,13 @@ export class UserPlaybackSession {
       shuffleMode: this.shuffleMode,
       activeDeviceId: this.activeDeviceId,
       loopMode: this.loopMode,
-      coverUrl: slot?.dbId ? `/api/cover?torrentId=${slot.dbId}&slotId=${slot.id}` : null
+      coverUrl: slot?.dbId
+        ? (() => {
+            const trackPath = slot.file ? (slot.file.path || slot.file.name) : '';
+            const trackDir = trackPath ? path.dirname(trackPath).replace(/\\/g, '/') : '';
+            return `/api/cover?torrentId=${slot.dbId}&slotId=${slot.id}&f=${encodeURIComponent(trackDir)}`;
+          })()
+        : null
     };
   }
 
@@ -713,27 +762,33 @@ export class RadioEngine {
     return defaultSession ? defaultSession.getSlotForStream(slotId) : null;
   }
 
-  async getCoverArt(torrentId, slotId = null) {
+  setCoverCache(key, result) {
+    if (!key || !result) return;
+    if (this.coverCache.size >= 150) {
+      const oldest = this.coverCache.keys().next().value;
+      this.coverCache.delete(oldest);
+    }
+    this.coverCache.set(key, result);
+  }
+
+  getCoverCache(key) {
+    if (!key || !this.coverCache.has(key)) return null;
+    const result = this.coverCache.get(key);
+    this.coverCache.delete(key);
+    this.coverCache.set(key, result);
+    return result;
+  }
+
+  async getCoverArt(torrentId, slotId = null, folder = null) {
     const tId = parseInt(torrentId, 10);
     if (!tId && !slotId) return null;
 
-    if (tId && this.coverCache.has(tId)) {
-      return this.coverCache.get(tId);
-    }
+    const cleanFolder = folder ? folder.replace(/\\/g, '/').toLowerCase() : '';
+    const folderKey = (cleanFolder && cleanFolder !== '.') ? `${tId}:${cleanFolder}` : `${tId}:root`;
 
-    if (tId) {
-      for (const ext of ['.jpg', '.jpeg', '.png', '.webp']) {
-        const filePath = path.join(COVERS_DIR, `${tId}${ext}`);
-        if (fs.existsSync(filePath)) {
-          try {
-            const buffer = fs.readFileSync(filePath);
-            const mime = ext === '.png' ? 'image/png' : (ext === '.webp' ? 'image/webp' : 'image/jpeg');
-            const result = { mime, buffer };
-            this.coverCache.set(tId, result);
-            return result;
-          } catch {}
-        }
-      }
+    const cached = this.getCoverCache(folderKey) || this.getCoverCache(`${tId}:root`) || this.getCoverCache(`${tId}`);
+    if (cached) {
+      return cached;
     }
 
     let slot = null;
@@ -750,104 +805,131 @@ export class RadioEngine {
     }
 
     if (!slot || !slot.torrent) return null;
+
+    if (!slot.torrent.files && !slot.metadataReady) {
+      await new Promise((resolve) => {
+        const timer = setTimeout(resolve, 4000);
+        slot.torrent.once('ready', () => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
+    }
+
+    if (slot.coverPromise) {
+      return await slot.coverPromise;
+    }
+
     return await this.extractCover(slot);
   }
 
   async extractCover(slot) {
     if (!slot || !slot.torrent) return null;
-    const tId = slot.dbId;
+    if (slot.coverPromise) return await slot.coverPromise;
 
-    if (tId && this.coverCache.has(tId)) {
-      return this.coverCache.get(tId);
-    }
+    slot.coverPromise = (async () => {
+      const tId = slot.dbId;
+      const currentTrackPath = slot.file ? (slot.file.path || slot.file.name) : '';
+      const trackDir = currentTrackPath ? path.dirname(currentTrackPath).replace(/\\/g, '/').toLowerCase() : '';
+      const folderKey = (trackDir && trackDir !== '.') ? `${tId}:${trackDir}` : `${tId}:root`;
 
-    // 1. Check if torrent has a standalone image file (cover.jpg, folder.jpg, front.jpg, *.jpg, etc.)
-    const imageFiles = slot.torrent.files ? slot.torrent.files.filter((f) => {
-      const ext = path.extname(f.name).toLowerCase();
-      return ['.jpg', '.jpeg', '.png', '.webp'].includes(ext) && f.length > 0 && f.length < 15 * 1024 * 1024;
-    }) : [];
+      const cached = this.getCoverCache(folderKey) || this.getCoverCache(`${tId}:root`) || this.getCoverCache(`${tId}`);
+      if (cached) return cached;
 
-    if (imageFiles.length > 0) {
-      imageFiles.sort((a, b) => {
-        const scoreA = /cover|folder|front|album|art/i.test(a.name) ? 2 : 1;
-        const scoreB = /cover|folder|front|album|art/i.test(b.name) ? 2 : 1;
-        return scoreB - scoreA;
-      });
+      // 1. Check standalone image files in torrent
+      const imageFiles = slot.torrent.files ? slot.torrent.files.filter((f) => {
+        const ext = path.extname(f.name).toLowerCase();
+        return ['.jpg', '.jpeg', '.png', '.webp'].includes(ext) && f.length > 0 && f.length < 15 * 1024 * 1024;
+      }) : [];
 
-      const imgFile = imageFiles[0];
-      try {
-        imgFile.select();
-        const buffer = await new Promise((resolve) => {
-          const chunks = [];
-          const stream = imgFile.createReadStream();
-          const timer = setTimeout(() => {
-            try { stream.destroy(); } catch {}
-            resolve(null);
-          }, 5000);
-          stream.on('data', (c) => chunks.push(c));
-          stream.on('end', () => {
-            clearTimeout(timer);
-            resolve(Buffer.concat(chunks));
-          });
-          stream.on('error', () => {
-            clearTimeout(timer);
-            resolve(null);
-          });
-        });
+      if (imageFiles.length > 0) {
+        const scored = imageFiles.map((img) => ({
+          file: img,
+          score: scoreCoverFile(img, trackDir)
+        }));
 
-        if (buffer && buffer.length > 0) {
-          const ext = path.extname(imgFile.name).toLowerCase();
-          const mime = ext === '.png' ? 'image/png' : (ext === '.webp' ? 'image/webp' : 'image/jpeg');
-          const result = { mime, buffer };
-          if (tId) {
-            this.coverCache.set(tId, result);
-            try { fs.writeFileSync(path.join(COVERS_DIR, `${tId}${ext}`), buffer); } catch {}
+        scored.sort((a, b) => b.score - a.score);
+
+        const best = scored[0];
+        if (best && best.score > -150) {
+          const imgFile = best.file;
+          try {
+            imgFile.select();
+            const buffer = await new Promise((resolve) => {
+              const chunks = [];
+              const stream = imgFile.createReadStream();
+              const timer = setTimeout(() => {
+                try { stream.destroy(); } catch {}
+                resolve(null);
+              }, 6000);
+              stream.on('data', (c) => chunks.push(c));
+              stream.on('end', () => {
+                clearTimeout(timer);
+                resolve(Buffer.concat(chunks));
+              });
+              stream.on('error', () => {
+                clearTimeout(timer);
+                resolve(null);
+              });
+            });
+
+            if (buffer && buffer.length > 0) {
+              const ext = path.extname(imgFile.name).toLowerCase();
+              const mime = ext === '.png' ? 'image/png' : (ext === '.webp' ? 'image/webp' : 'image/jpeg');
+              const result = { mime, buffer };
+              if (tId) {
+                this.setCoverCache(folderKey, result);
+                this.setCoverCache(`${tId}:root`, result);
+                this.setCoverCache(`${tId}`, result);
+              }
+              return result;
+            }
+          } catch (err) {
+            console.warn(`[Cover Art] Failed to read image file "${imgFile.name}":`, err.message);
           }
-          return result;
         }
-      } catch (err) {
-        console.warn(`[Cover Art] Failed to read image file "${imgFile.name}":`, err.message);
       }
-    }
 
-    // 2. Check embedded ID3/FLAC metadata picture in slot.file
-    if (slot.file) {
-      try {
-        slot.file.select();
-        const stream = slot.file.createReadStream({
-          start: 0,
-          end: Math.min(slot.file.length - 1, 3 * 1024 * 1024)
-        });
+      // 2. Check embedded ID3/FLAC metadata picture in slot.file
+      if (slot.file) {
+        try {
+          slot.file.select();
+          const stream = slot.file.createReadStream({
+            start: 0,
+            end: Math.min(slot.file.length - 1, 3 * 1024 * 1024)
+          });
 
-        const metadata = await Promise.race([
-          mm.parseStream(stream, {
-            mimeType: slot.file.name.endsWith('.flac') ? 'audio/flac' : 'audio/mpeg',
-            size: slot.file.length
-          }, { duration: false, skipPostHeaders: true }),
-          new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 5000))
-        ]);
+          const metadata = await Promise.race([
+            mm.parseStream(stream, {
+              mimeType: slot.file.name.endsWith('.flac') ? 'audio/flac' : 'audio/mpeg',
+              size: slot.file.length
+            }, { duration: false, skipPostHeaders: true }),
+            new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 5000))
+          ]);
 
-        if (metadata.common?.title) slot.trackTitle = metadata.common.title;
-        if (metadata.common?.artist) slot.trackArtist = metadata.common.artist;
+          if (metadata.common?.title) slot.trackTitle = metadata.common.title;
+          if (metadata.common?.artist) slot.trackArtist = metadata.common.artist;
 
-        if (metadata.common?.picture && metadata.common.picture.length > 0) {
-          const pic = metadata.common.picture[0];
-          const mime = pic.format || 'image/jpeg';
-          const buffer = Buffer.from(pic.data);
-          const ext = mime.includes('png') ? '.png' : '.jpg';
-          const result = { mime, buffer };
-          if (tId) {
-            this.coverCache.set(tId, result);
-            try { fs.writeFileSync(path.join(COVERS_DIR, `${tId}${ext}`), buffer); } catch {}
+          if (metadata.common?.picture && metadata.common.picture.length > 0) {
+            const pic = metadata.common.picture[0];
+            const mime = pic.format || 'image/jpeg';
+            const buffer = Buffer.from(pic.data);
+            const result = { mime, buffer };
+            if (tId) {
+              this.setCoverCache(folderKey, result);
+              this.setCoverCache(`${tId}`, result);
+            }
+            return result;
           }
-          return result;
+        } catch (err) {
+          // Embedded metadata parsing failed or timed out
         }
-      } catch (err) {
-        // Embedded metadata parsing failed or timed out
       }
-    }
 
-    return null;
+      return null;
+    })();
+
+    return await slot.coverPromise;
   }
 
   // Delegation helpers accepting userId

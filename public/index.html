@@ -1358,6 +1358,84 @@
         fill: currentColor;
       }
 
+      /* Hierarchical Album Group Folders in Tracklists */
+      .album-group {
+        margin-bottom: 0.35rem;
+        border-radius: var(--radius-sm);
+        border: 1px solid rgba(255, 255, 255, 0.05);
+        background: rgba(255, 255, 255, 0.015);
+        overflow: hidden;
+      }
+      .album-group-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.5rem;
+        padding: 0.48rem 0.68rem;
+        background: rgba(255, 255, 255, 0.035);
+        cursor: pointer;
+        user-select: none;
+        font-size: 0.8rem;
+        font-weight: 600;
+        color: var(--text-secondary);
+        transition: background 0.15s ease, color 0.15s ease;
+      }
+      .album-group-header:hover {
+        background: var(--bg-surface-2);
+        color: var(--text-primary);
+      }
+      .album-group.has-playing .album-group-header {
+        color: var(--accent);
+        background: rgba(45, 212, 191, 0.08);
+      }
+      .album-group-title {
+        display: flex;
+        align-items: center;
+        gap: 0.48rem;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .album-group-title svg {
+        flex-shrink: 0;
+        opacity: 0.85;
+      }
+      .album-group-meta {
+        display: flex;
+        align-items: center;
+        gap: 0.45rem;
+        flex-shrink: 0;
+      }
+      .album-track-count {
+        font-size: 0.68rem;
+        font-family: var(--font-mono);
+        padding: 0.1rem 0.42rem;
+        border-radius: 9999px;
+        background: rgba(255, 255, 255, 0.06);
+        color: var(--text-muted);
+      }
+      .album-chevron {
+        width: 14px;
+        height: 14px;
+        transition: transform 0.2s cubic-bezier(0.2, 0, 0, 1);
+        color: var(--text-muted);
+      }
+      .album-group.open .album-chevron {
+        transform: rotate(180deg);
+        color: var(--text-primary);
+      }
+      .album-group-tracks {
+        display: none;
+        flex-direction: column;
+        gap: 0.15rem;
+        padding: 0.25rem 0.3rem;
+        border-top: 1px solid rgba(255, 255, 255, 0.04);
+      }
+      .album-group.open .album-group-tracks {
+        display: flex;
+      }
+
       /* Animated Equalizer Bars */
       .eq-bars {
         display: inline-flex;
@@ -4595,6 +4673,7 @@
             };
             artworkImg.onerror = () => {
               artworkImg.style.display = "none";
+              artworkImg.removeAttribute("data-loaded-url");
               if (artworkFallback) artworkFallback.style.display = "flex";
             };
             artworkImg.src = targetUrl;
@@ -4606,6 +4685,7 @@
             };
             dockArtImg.onerror = () => {
               dockArtImg.style.display = "none";
+              dockArtImg.removeAttribute("data-loaded-url");
             };
             dockArtImg.src = targetUrl;
           }
@@ -4976,6 +5056,132 @@
       }
 
       // ==================== CURRENT RELEASE TRACKLIST ====================
+      function groupReleaseFiles(files) {
+        if (!files || files.length === 0) return [];
+        const normalized = files.map((f, idx) => {
+          const rawPath = f.path || f.name || "";
+          const parts = rawPath.split(/[\\/]/).filter(Boolean);
+          return { ...f, originalIndex: idx, rawPath, parts };
+        });
+
+        let prefixCount = 0;
+        if (normalized.length > 0 && normalized[0].parts.length > 1) {
+          const first = normalized[0].parts[0];
+          if (normalized.every((f) => f.parts[0] === first)) {
+            prefixCount = 1;
+          }
+        }
+
+        const groupsMap = new Map();
+        for (const f of normalized) {
+          const subParts = f.parts.slice(prefixCount, -1);
+          const folderName = subParts.length > 0 ? subParts.join(" / ") : "";
+          if (!groupsMap.has(folderName)) groupsMap.set(folderName, []);
+          groupsMap.get(folderName).push(f);
+        }
+
+        return Array.from(groupsMap.entries()).map(([folder, items]) => ({
+          folder,
+          items,
+        }));
+      }
+
+      function createCurrentReleaseTrackRow(f, idx, releaseId) {
+        const isPlaying = f.name === state.currentTrack?.filename;
+        const row = document.createElement("div");
+        row.className = `track-row ${isPlaying ? "playing" : ""}`;
+        row.dataset.filename = f.name;
+        const mb = (f.length / (1024 * 1024)).toFixed(1);
+
+        row.innerHTML = `
+          <span class="track-row-num">${idx + 1}</span>
+          <div class="track-row-name" title="${escapeHtml(f.name)}">
+            ${escapeHtml(f.name)}
+            ${isPlaying ? '<span class="eq-bars"><i></i><i></i><i></i></span>' : ""}
+          </div>
+          <span class="track-row-size">${mb} MB</span>
+          <div class="track-row-actions">
+            <button type="button" class="btn-track-action btn-track-fav ${f.isFavorite ? "active" : ""}" title="Like Track (F)">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="${f.isFavorite ? "currentColor" : "none"}" stroke="currentColor" stroke-width="2">
+                <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/>
+              </svg>
+            </button>
+            <button type="button" class="btn-track-action btn-track-copy" title="Copy Track Name">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
+                <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
+                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+              </svg>
+            </button>
+          </div>
+        `;
+
+        row.addEventListener("click", () => {
+          playSpecificTrack(releaseId, f.name);
+        });
+
+        const favBtn = row.querySelector(".btn-track-fav");
+        favBtn.addEventListener("click", async (e) => {
+          e.stopPropagation();
+          try {
+            const favRes = await apiFetch("/api/user/favorites/track", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                title: state.currentTrack?.title,
+                filename: f.name,
+                torrent_id: releaseId,
+              }),
+            });
+            const favData = await favRes.json();
+            f.isFavorite = Boolean(favData.isFavorite);
+            favBtn.classList.toggle("active", f.isFavorite);
+            favBtn
+              .querySelector("svg")
+              .setAttribute(
+                "fill",
+                f.isFavorite ? "currentColor" : "none",
+              );
+            showToast(
+              f.isFavorite
+                ? "Added to Liked Songs"
+                : "Removed from Liked Songs",
+              "success",
+            );
+            loadFavorites();
+            if (f.name === state.currentTrack?.filename) {
+              favSongBtn.classList.toggle("active", f.isFavorite);
+              dockFavSongBtn.classList.toggle("active", f.isFavorite);
+            }
+          } catch (err) {
+            showToast("Failed to update track favorite", "error");
+          }
+        });
+
+        const copyBtn = row.querySelector(".btn-track-copy");
+        copyBtn.addEventListener("click", async (e) => {
+          e.stopPropagation();
+          try {
+            await navigator.clipboard.writeText(f.name);
+          } catch {
+            const ta = document.createElement("textarea");
+            ta.value = f.name;
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand("copy");
+            document.body.removeChild(ta);
+          }
+          showToast("Copied track name to clipboard", "success");
+          copyBtn.innerHTML =
+            '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg>';
+          setTimeout(() => {
+            copyBtn.innerHTML =
+              '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+          }, 1500);
+        });
+
+        return row;
+      }
+
       async function loadCurrentReleaseTracks(force = false) {
         const existingRows = currentTracksList.querySelectorAll(".track-row");
         if (existingRows.length === 0) {
@@ -5015,105 +5221,61 @@
             return;
           }
 
+          const groups = groupReleaseFiles(files);
           currentTracksList.innerHTML = "";
-          files.forEach((f, idx) => {
-            const isPlaying = f.name === state.currentTrack?.filename;
-            const row = document.createElement("div");
-            row.className = `track-row ${isPlaying ? "playing" : ""}`;
-            row.dataset.filename = f.name;
-            const mb = (f.length / (1024 * 1024)).toFixed(1);
 
-            row.innerHTML = `
-              <span class="track-row-num">${idx + 1}</span>
-              <div class="track-row-name" title="${escapeHtml(f.name)}">
-                ${escapeHtml(f.name)}
-                ${isPlaying ? '<span class="eq-bars"><i></i><i></i><i></i></span>' : ""}
-              </div>
-              <span class="track-row-size">${mb} MB</span>
-              <div class="track-row-actions">
-                <button type="button" class="btn-track-action btn-track-fav ${f.isFavorite ? "active" : ""}" title="Like Track (F)">
-                  <svg viewBox="0 0 24 24" width="13" height="13" fill="${f.isFavorite ? "currentColor" : "none"}" stroke="currentColor" stroke-width="2">
-                    <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/>
-                  </svg>
-                </button>
-                <button type="button" class="btn-track-action btn-track-copy" title="Copy Track Name">
-                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
-                    <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
-                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
-                  </svg>
-                </button>
-              </div>
-            `;
-
-            // Clicking whole row plays the track!
-            row.addEventListener("click", () => {
-              playSpecificTrack(data.id, f.name);
+          if (groups.length <= 1) {
+            // Flat tracklist (single folder or all in root)
+            files.forEach((f, idx) => {
+              currentTracksList.appendChild(
+                createCurrentReleaseTrackRow(f, idx, data.id),
+              );
             });
+          } else {
+            // Hierarchical folders
+            groups.forEach((grp, gIdx) => {
+              const grpDiv = document.createElement("div");
+              const hasPlaying = grp.items.some(
+                (f) => f.name === state.currentTrack?.filename,
+              );
+              // Unfold current playing album by default; if none playing, first is open
+              const isOpen = hasPlaying || (!state.currentTrack && gIdx === 0);
+              grpDiv.className = `album-group ${isOpen ? "open" : ""} ${hasPlaying ? "has-playing" : ""}`;
 
-            // Like track button
-            const favBtn = row.querySelector(".btn-track-fav");
-            favBtn.addEventListener("click", async (e) => {
-              e.stopPropagation();
-              try {
-                const favRes = await apiFetch("/api/user/favorites/track", {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({
-                    title: state.currentTrack?.title,
-                    filename: f.name,
-                    torrent_id: data.id,
-                  }),
+              grpDiv.innerHTML = `
+                <div class="album-group-header">
+                  <div class="album-group-title">
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+                      <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+                    </svg>
+                    <span>${escapeHtml(grp.folder || "Release Tracks")}</span>
+                  </div>
+                  <div class="album-group-meta">
+                    <span class="album-track-count">${grp.items.length} tracks</span>
+                    <svg class="album-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                      <polyline points="6 9 12 15 18 9"/>
+                    </svg>
+                  </div>
+                </div>
+                <div class="album-group-tracks"></div>
+              `;
+
+              grpDiv
+                .querySelector(".album-group-header")
+                .addEventListener("click", () => {
+                  grpDiv.classList.toggle("open");
                 });
-                const favData = await favRes.json();
-                f.isFavorite = Boolean(favData.isFavorite);
-                favBtn.classList.toggle("active", f.isFavorite);
-                favBtn
-                  .querySelector("svg")
-                  .setAttribute(
-                    "fill",
-                    f.isFavorite ? "currentColor" : "none",
-                  );
-                showToast(
-                  f.isFavorite
-                    ? "Added to Liked Songs"
-                    : "Removed from Liked Songs",
-                  "success",
+
+              const tracksSublist = grpDiv.querySelector(".album-group-tracks");
+              grp.items.forEach((f, idx) => {
+                tracksSublist.appendChild(
+                  createCurrentReleaseTrackRow(f, idx, data.id),
                 );
-                loadFavorites();
-                if (f.name === state.currentTrack?.filename) {
-                  favSongBtn.classList.toggle("active", f.isFavorite);
-                  dockFavSongBtn.classList.toggle("active", f.isFavorite);
-                }
-              } catch (err) {
-                showToast("Failed to update track favorite", "error");
-              }
-            });
+              });
 
-            // Copy track name button
-            const copyBtn = row.querySelector(".btn-track-copy");
-            copyBtn.addEventListener("click", async (e) => {
-              e.stopPropagation();
-              try {
-                await navigator.clipboard.writeText(f.name);
-              } catch {
-                const ta = document.createElement("textarea");
-                ta.value = f.name;
-                document.body.appendChild(ta);
-                ta.select();
-                document.execCommand("copy");
-                document.body.removeChild(ta);
-              }
-              showToast("Copied track name to clipboard", "success");
-              copyBtn.innerHTML =
-                '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg>';
-              setTimeout(() => {
-                copyBtn.innerHTML =
-                  '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
-              }, 1500);
+              currentTracksList.appendChild(grpDiv);
             });
-
-            currentTracksList.appendChild(row);
-          });
+          }
         } catch (e) {
           console.error("Current files error", e);
           currentTracksList.innerHTML =
@@ -5139,6 +5301,18 @@
               } else if (!isPlaying && eq) {
                 eq.remove();
               }
+            }
+          });
+
+        document
+          .querySelectorAll("#currentTracksList .album-group")
+          .forEach((grp) => {
+            const hasPlaying = Boolean(
+              grp.querySelector(`.track-row[data-filename="${CSS.escape(currentFilename)}"]`),
+            );
+            grp.classList.toggle("has-playing", hasPlaying);
+            if (hasPlaying && !grp.classList.contains("open")) {
+              grp.classList.add("open");
             }
           });
       }
@@ -5610,24 +5784,76 @@
           `;
 
             const listDiv = tracksContainer.querySelector(".tracks-sublist");
-            files.forEach((f, idx) => {
+            listDiv.innerHTML = "";
+
+            const renderLibRow = (f, idx) => {
               const row = document.createElement("div");
               row.className = "track-row";
               const mb = (f.length / (1024 * 1024)).toFixed(1);
               row.innerHTML = `
-              <span class="track-row-num">${idx + 1}</span>
-              <div class="track-row-name" title="${escapeHtml(f.name)}">${escapeHtml(f.name)}</div>
-              <span class="track-row-size">${mb} MB</span>
-              <button type="button" class="btn btn-xs btn-icon-sm btn-primary btn-track-play" title="Play Track">
-                <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
-              </button>
-            `;
+                <span class="track-row-num">${idx + 1}</span>
+                <div class="track-row-name" title="${escapeHtml(f.name)}">${escapeHtml(f.name)}</div>
+                <span class="track-row-size">${mb} MB</span>
+                <button type="button" class="btn btn-xs btn-icon-sm btn-primary btn-track-play" title="Play Track">
+                  <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+                </button>
+              `;
               row.addEventListener("click", () => {
                 playSpecificTrack(r.id, f.name);
                 switchTab("tabPlayer");
               });
-              listDiv.appendChild(row);
-            });
+              return row;
+            };
+
+            const groups = groupReleaseFiles(files);
+            if (groups.length <= 1) {
+              files.forEach((f, idx) => {
+                listDiv.appendChild(renderLibRow(f, idx));
+              });
+            } else {
+              groups.forEach((grp, gIdx) => {
+                const grpDiv = document.createElement("div");
+                const hasPlaying =
+                  state.currentTrack?.dbId === r.id &&
+                  grp.items.some(
+                    (f) => f.name === state.currentTrack?.filename,
+                  );
+                const isOpen = hasPlaying || gIdx === 0;
+                grpDiv.className = `album-group ${isOpen ? "open" : ""} ${hasPlaying ? "has-playing" : ""}`;
+
+                grpDiv.innerHTML = `
+                  <div class="album-group-header">
+                    <div class="album-group-title">
+                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+                        <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+                      </svg>
+                      <span>${escapeHtml(grp.folder || "Release Tracks")}</span>
+                    </div>
+                    <div class="album-group-meta">
+                      <span class="album-track-count">${grp.items.length} tracks</span>
+                      <svg class="album-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <polyline points="6 9 12 15 18 9"/>
+                      </svg>
+                    </div>
+                  </div>
+                  <div class="album-group-tracks"></div>
+                `;
+
+                grpDiv
+                  .querySelector(".album-group-header")
+                  .addEventListener("click", () => {
+                    grpDiv.classList.toggle("open");
+                  });
+
+                const subTracksDiv =
+                  grpDiv.querySelector(".album-group-tracks");
+                grp.items.forEach((f, idx) => {
+                  subTracksDiv.appendChild(renderLibRow(f, idx));
+                });
+
+                listDiv.appendChild(grpDiv);
+              });
+            }
           } catch (e) {
             console.error("Fetch release files error", e);
             tracksContainer.innerHTML =
