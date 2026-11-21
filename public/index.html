@@ -454,6 +454,14 @@
         height: 30px;
         padding: 0;
         border-radius: 7px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+      }
+      .btn-icon-sm svg {
+        width: 14px;
+        height: 14px;
       }
       .btn-primary {
         background: var(--accent);
@@ -536,6 +544,17 @@
       }
       .btn-icon-fav.active svg {
         fill: currentColor;
+      }
+      .btn-fav-remove {
+        color: var(--heart);
+        background: var(--heart-dim);
+        border-color: rgba(244, 63, 94, 0.4);
+      }
+      .btn-fav-remove:hover {
+        background: rgba(244, 63, 94, 0.25);
+        border-color: rgba(244, 63, 94, 0.6);
+        color: var(--heart);
+        transform: scale(1.08);
       }
       .btn-tool-ban:hover {
         background: rgba(239, 68, 68, 0.15);
@@ -1166,9 +1185,9 @@
         color: var(--accent);
       }
 
-      /* Release Card & Tracklist Panel */
-      .release-card,
-      .tracklist-panel {
+      /* Now Playing Release Drawer & Tracklist Panel */
+      .tracklist-panel,
+      .now-playing-release-drawer {
         background: var(--bg-surface);
         border: 1px solid var(--border-subtle);
         border-radius: var(--radius-md);
@@ -1176,8 +1195,8 @@
         display: block;
         animation: viewFade 0.15s ease;
       }
-      .release-card-head,
-      .tracklist-panel-head {
+      .tracklist-panel-head,
+      .now-playing-release-head {
         display: flex;
         justify-content: space-between;
         align-items: center;
@@ -1228,12 +1247,23 @@
       .btn-fav-album {
         display: inline-flex;
         align-items: center;
-        gap: 0.35rem;
-        padding: 0 0.55rem;
-        width: auto;
-        min-width: 32px;
-        font-size: 0.76rem;
-        font-weight: 600;
+        justify-content: center;
+        width: 32px;
+        height: 32px;
+      }
+      .btn-fav-album:hover {
+        background: rgba(244, 63, 94, 0.14);
+        border-color: rgba(244, 63, 94, 0.4);
+        color: var(--heart);
+        transform: translateY(-1px);
+      }
+      .btn-fav-album.active {
+        background: var(--heart-dim);
+        border-color: rgba(244, 63, 94, 0.5);
+        color: var(--heart);
+      }
+      .btn-fav-album.active svg {
+        fill: currentColor;
       }
       .tracklist-panel-title {
         font-size: 0.88rem;
@@ -1547,12 +1577,14 @@
         display: flex;
         flex-direction: column;
         gap: 0.5rem;
-        max-height: calc(100vh - 335px);
-        min-height: 300px;
+        max-height: calc(100vh - 20rem);
+        min-height: 320px;
         overflow-y: auto;
         padding-right: 0.25rem;
       }
       .release-card {
+        flex-shrink: 0;
+        min-height: fit-content;
         background: rgba(255, 255, 255, 0.025);
         border: 1px solid var(--border-subtle);
         border-radius: var(--radius-sm);
@@ -1573,7 +1605,7 @@
         justify-content: space-between;
         align-items: center;
         gap: 1rem;
-        flex-wrap: wrap;
+        min-height: fit-content;
       }
       .release-info {
         flex: 1;
@@ -2190,7 +2222,7 @@
           justify-content: center;
         }
         .tracklist-panel,
-        .release-card {
+        .now-playing-release-drawer {
           margin-top: 0.45rem;
         }
         .tracklist-items {
@@ -2208,6 +2240,12 @@
         }
         html {
           font-size: 20px;
+        }
+        .tab-content {
+          max-width: 1400px;
+        }
+        .releases-scroll-container {
+          max-height: calc(100vh - 22rem);
         }
         .dock-art {
           width: 58px;
@@ -2237,6 +2275,12 @@
         }
         html {
           font-size: 24px;
+        }
+        .tab-content {
+          max-width: 1600px;
+        }
+        .releases-scroll-container {
+          max-height: calc(100vh - 22rem);
         }
         .dock-art {
           width: 68px;
@@ -2734,8 +2778,8 @@
               </div>
 
               <!-- Embedded Release Card & Tracklist -->
-              <div class="release-card" id="currentReleaseDrawer">
-                <div class="release-card-head">
+              <div class="tracklist-panel now-playing-release-drawer" id="currentReleaseDrawer">
+                <div class="tracklist-panel-head now-playing-release-head">
                   <div class="release-info-col">
                     <div class="release-title-row">
                       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2" class="release-head-icon">
@@ -2759,10 +2803,8 @@
                       aria-label="Like Release / Album"
                     >
                       <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
-                        <circle cx="12" cy="12" r="10" />
-                        <circle cx="12" cy="12" r="3" />
+                        <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" />
                       </svg>
-                      <span>Album</span>
                     </button>
                     <button
                       type="button"
@@ -2803,15 +2845,6 @@
                         <line x1="10" y1="14" x2="21" y2="3" />
                       </svg>
                     </a>
-                    <button
-                      type="button"
-                      class="btn btn-xs"
-                      id="copyCurrentDrawerMagnetBtn"
-                      style="display: none"
-                      title="Copy Magnet Link"
-                    >
-                      Copy Magnet
-                    </button>
                   </div>
                 </div>
                 <div class="tracklist-items" id="currentTracksList">
@@ -3561,9 +3594,6 @@
       );
       const openCurrentMagnetLink = document.getElementById(
         "openCurrentMagnetLink",
-      );
-      const copyCurrentDrawerMagnetBtn = document.getElementById(
-        "copyCurrentDrawerMagnetBtn",
       );
       const currentReleaseDrawer = document.getElementById(
         "currentReleaseDrawer",
@@ -4993,11 +5023,16 @@
           const files = data.files || [];
 
           if (data.magnet) {
-            copyCurrentDrawerMagnetBtn.style.display = "inline-flex";
-            copyCurrentDrawerMagnetBtn.onclick = () =>
-              copyMagnetLink(data.magnet, copyCurrentDrawerMagnetBtn);
+            copyCurrentMagnetBtn.style.display = "inline-flex";
+            copyCurrentMagnetBtn.onclick = () =>
+              copyMagnetLink(data.magnet, copyCurrentMagnetBtn);
+            if (openCurrentMagnetLink) {
+              openCurrentMagnetLink.href = data.magnet;
+              openCurrentMagnetLink.style.display = "inline-flex";
+            }
           } else {
-            copyCurrentDrawerMagnetBtn.style.display = "none";
+            copyCurrentMagnetBtn.style.display = "none";
+            if (openCurrentMagnetLink) openCurrentMagnetLink.style.display = "none";
           }
 
           if (files.length === 0) {
@@ -5171,9 +5206,9 @@
               </div>
             </div>
             <div class="row-actions">
-              ${item.magnet ? `<button type="button" class="btn btn-xs btn-history-magnet" title="Copy magnet link">Magnet</button>` : ""}
-              ${item.magnet ? `<a class="btn btn-xs" href="${escapeHtml(item.magnet)}" target="_blank" title="Open in torrent client">↗</a>` : ""}
-              <button type="button" class="btn btn-xs btn-ghost btn-history-goto" title="Find in Library">Library</button>
+              ${item.magnet ? `<button type="button" class="btn btn-xs btn-icon-sm btn-ghost btn-history-magnet" title="Copy Magnet Link"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 15V4h4v11a2 2 0 0 0 4 0V4h4v11a6 6 0 0 1-12 0z"/></svg></button>` : ""}
+              ${item.magnet ? `<a class="btn btn-xs btn-icon-sm btn-ghost" href="${escapeHtml(item.magnet)}" target="_blank" title="Open in Torrent Client"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg></a>` : ""}
+              <button type="button" class="btn btn-xs btn-icon-sm btn-ghost btn-history-goto" title="Find in Library"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/></svg></button>
             </div>
           `;
 
@@ -5274,9 +5309,9 @@
             </div>
           </div>
           <div class="row-actions">
-            ${item.magnet ? `<button type="button" class="btn btn-xs btn-fav-magnet" title="Copy magnet link">Magnet</button>` : ""}
-            ${item.magnet ? `<a class="btn btn-xs" href="${escapeHtml(item.magnet)}" target="_blank" title="Open in torrent client">↗</a>` : ""}
-            <button type="button" class="btn btn-xs btn-danger btn-fav-remove" title="Remove from favorites">Unlike</button>
+            ${item.magnet ? `<button type="button" class="btn btn-xs btn-icon-sm btn-ghost btn-fav-magnet" title="Copy Magnet Link"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 15V4h4v11a2 2 0 0 0 4 0V4h4v11a6 6 0 0 1-12 0z"/></svg></button>` : ""}
+            ${item.magnet ? `<a class="btn btn-xs btn-icon-sm btn-ghost" href="${escapeHtml(item.magnet)}" target="_blank" title="Open in Torrent Client"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg></a>` : ""}
+            <button type="button" class="btn btn-xs btn-icon-sm btn-fav-remove" title="Remove from Favorites"><svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" stroke="currentColor" stroke-width="2"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg></button>
           </div>
         `;
 
@@ -5449,17 +5484,28 @@
               <span>Genre: ${escapeHtml(r.genre || "—")}</span>
             </div>
           </div>
-          <div class="row-actions" style="flex-wrap:wrap;">
-            <button type="button" class="btn btn-xs btn-primary btn-rel-play">Play</button>
-            <button type="button" class="btn btn-xs btn-rel-tracks">Tracks</button>
-            ${r.magnet ? `<button type="button" class="btn btn-xs btn-rel-magnet">Magnet</button>` : ""}
-            ${r.magnet ? `<a class="btn btn-xs" href="${escapeHtml(r.magnet)}" target="_blank" title="Open in torrent client">↗</a>` : ""}
-            <button type="button" class="btn btn-xs btn-fav btn-rel-fav ${r.is_favorite ? "active" : ""}" title="Favorite release">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
+          <div class="row-actions">
+            <button type="button" class="btn btn-xs btn-icon-sm btn-primary btn-rel-play" title="Play Release">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
             </button>
-            ${r.status === "banned" ? '<button type="button" class="btn btn-xs btn-rel-unban">Unban</button>' : ""}
-            ${r.status === "dead" ? '<button type="button" class="btn btn-xs btn-rel-revive">Revive</button>' : ""}
-            ${r.status === "active" ? '<button type="button" class="btn btn-xs btn-danger btn-rel-ban">Ban</button>' : ""}
+            <button type="button" class="btn btn-xs btn-icon-sm btn-rel-tracks" title="Toggle Tracklist">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+                <line x1="8" y1="6" x2="21" y2="6"/>
+                <line x1="8" y1="12" x2="21" y2="12"/>
+                <line x1="8" y1="18" x2="21" y2="18"/>
+                <line x1="3" y1="6" x2="3.01" y2="6"/>
+                <line x1="3" y1="12" x2="3.01" y2="12"/>
+                <line x1="3" y1="18" x2="3.01" y2="18"/>
+              </svg>
+            </button>
+            ${r.magnet ? `<button type="button" class="btn btn-xs btn-icon-sm btn-rel-magnet" title="Copy Magnet Link"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 15V4h4v11a2 2 0 0 0 4 0V4h4v11a6 6 0 0 1-12 0z"/></svg></button>` : ""}
+            ${r.magnet ? `<a class="btn btn-xs btn-icon-sm" href="${escapeHtml(r.magnet)}" target="_blank" title="Open in Torrent Client"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg></a>` : ""}
+            <button type="button" class="btn btn-xs btn-icon-sm btn-fav btn-rel-fav ${r.is_favorite ? "active" : ""}" title="Like Release">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="${r.is_favorite ? "currentColor" : "none"}" stroke="currentColor" stroke-width="2"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
+            </button>
+            ${r.status === "banned" ? '<button type="button" class="btn btn-xs btn-icon-sm btn-rel-unban" title="Unban Release"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="9 11 12 14 22 4"/></svg></button>' : ""}
+            ${r.status === "dead" ? '<button type="button" class="btn btn-xs btn-icon-sm btn-rel-revive" title="Revive Release"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg></button>' : ""}
+            ${r.status === "active" ? '<button type="button" class="btn btn-xs btn-icon-sm btn-danger btn-rel-ban" title="Ban Release"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg></button>' : ""}
           </div>
         </div>
         <div class="release-tracks-container" id="tracks_container_${r.id}"></div>
