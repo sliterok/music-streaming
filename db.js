@@ -760,8 +760,21 @@ export const statements = {
       ORDER BY f.created_at DESC
     `).all(userId);
   },
-  getUserHistory(userId = 1, limit = 60) {
-    return db.prepare(`
+  getUserHistory(userId = 1, options = {}) {
+    let pageNum = 1;
+    let limitNum = 40;
+    if (typeof options === "number") {
+      limitNum = options;
+    } else if (options && typeof options === "object") {
+      pageNum = Math.max(1, parseInt(options.page, 10) || 1);
+      limitNum = Math.min(100, Math.max(1, parseInt(options.limit, 10) || 40));
+    }
+    const offset = (pageNum - 1) * limitNum;
+
+    const totalRow = db.prepare(`SELECT COUNT(*) AS count FROM play_history WHERE user_id = ?`).get(userId);
+    const total = totalRow ? totalRow.count : 0;
+
+    const history = db.prepare(`
       SELECT h.*,
              t.magnet,
              EXISTS(SELECT 1 FROM favorites f WHERE f.user_id = @userId AND f.type = 'release' AND f.torrent_id = h.torrent_id) AS is_release_favorite,
@@ -770,8 +783,16 @@ export const statements = {
       LEFT JOIN torrents t ON t.id = h.torrent_id
       WHERE h.user_id = @userId
       ORDER BY h.played_at DESC
-      LIMIT @limit
-    `).all({ userId, limit });
+      LIMIT @limit OFFSET @offset
+    `).all({ userId, limit: limitNum, offset });
+
+    return {
+      history,
+      total,
+      page: pageNum,
+      limit: limitNum,
+      totalPages: Math.ceil(total / limitNum) || 1
+    };
   },
   addUserHistory(userId = 1, { torrent_id, title, filename, genre = null, year_start = null, year_end = null }) {
     return db.prepare(`

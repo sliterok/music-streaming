@@ -1462,6 +1462,15 @@
         flex-direction: column;
         gap: 0.35rem;
       }
+      .history-scroll-container {
+        display: flex;
+        flex-direction: column;
+        gap: 0.35rem;
+        max-height: calc(100vh - 20rem);
+        min-height: 320px;
+        overflow-y: auto;
+        padding-right: 0.25rem;
+      }
       .media-row {
         display: flex;
         align-items: center;
@@ -1472,6 +1481,9 @@
         background: rgba(255, 255, 255, 0.02);
         border: 1px solid transparent;
         transition: all 0.14s ease;
+        flex-shrink: 0;
+        min-height: fit-content;
+        cursor: pointer;
       }
       .media-row:hover {
         background: var(--bg-surface-2);
@@ -2228,80 +2240,29 @@
         .tracklist-items {
           max-height: 250px;
         }
-        .releases-scroll-container {
+        .releases-scroll-container,
+        .history-scroll-container {
           max-height: none;
         }
       }
 
-      /* 4K & Ultra-HD Display Scaling (~125%) */
+      /* 4K & Ultra-HD Display Layout */
       @media (min-width: 2400px) {
-        :root {
-          --dock-h: 96px;
-        }
-        html {
-          font-size: 20px;
-        }
         .tab-content {
-          max-width: 1400px;
+          max-width: 1440px;
         }
-        .releases-scroll-container {
+        .releases-scroll-container,
+        .history-scroll-container {
           max-height: calc(100vh - 22rem);
-        }
-        .dock-art {
-          width: 58px;
-          height: 58px;
-          border-radius: 10px;
-        }
-        .dock-title {
-          font-size: 1.05rem;
-        }
-        .dock-sub {
-          font-size: 0.9rem;
-        }
-        .dock-play {
-          width: 48px;
-          height: 48px;
-        }
-        .mini-progress-track {
-          height: 6px;
-        }
-        .mini-progress-track:hover {
-          height: 10px;
         }
       }
       @media (min-width: 3200px) {
-        :root {
-          --dock-h: 114px;
-        }
-        html {
-          font-size: 24px;
-        }
         .tab-content {
           max-width: 1600px;
         }
-        .releases-scroll-container {
+        .releases-scroll-container,
+        .history-scroll-container {
           max-height: calc(100vh - 22rem);
-        }
-        .dock-art {
-          width: 68px;
-          height: 68px;
-          border-radius: 12px;
-        }
-        .dock-title {
-          font-size: 1.15rem;
-        }
-        .dock-sub {
-          font-size: 0.98rem;
-        }
-        .dock-play {
-          width: 56px;
-          height: 56px;
-        }
-        .mini-progress-track {
-          height: 8px;
-        }
-        .mini-progress-track:hover {
-          height: 14px;
         }
       }
     </style>
@@ -2877,8 +2838,15 @@
               </button>
             </div>
             <div class="surface-card">
-              <div class="media-list" id="historyList">
+              <div class="media-list history-scroll-container" id="historyList">
                 <div class="empty-state">Loading history...</div>
+              </div>
+              <div
+                id="historyLoader"
+                class="empty-state"
+                style="display: none; padding: 1rem"
+              >
+                Loading more tracks...
               </div>
             </div>
           </section>
@@ -3500,6 +3468,12 @@
           totalPages: 1,
           isLoading: false,
         },
+        history: {
+          page: 1,
+          limit: 30,
+          totalPages: 1,
+          isLoading: false,
+        },
       };
 
       // ==================== ELEMENTS ====================
@@ -3940,7 +3914,7 @@
         if (targetId === "tabPlayer") {
           setTimeout(renderWaveformBars, 30);
         } else if (targetId === "tabHistory") {
-          loadHistory();
+          loadHistory(true);
         } else if (targetId === "tabFavorites") {
           loadFavorites();
         } else if (targetId === "tabReleases") {
@@ -5170,22 +5144,41 @@
       }
 
       // ==================== HISTORY ====================
-      async function loadHistory() {
+      async function loadHistory(reset = false) {
         const container = document.getElementById("historyList");
+        const loader = document.getElementById("historyLoader");
+        if (state.history.isLoading) return;
+        if (reset) {
+          state.history.page = 1;
+          container.innerHTML =
+            '<div class="empty-state">Loading history...</div>';
+        }
+        state.history.isLoading = true;
+        if (loader && state.history.page > 1) {
+          loader.style.display = "block";
+        }
+
         try {
-          const res = await apiFetch("/api/user/history?limit=60");
+          const res = await apiFetch(
+            `/api/user/history?page=${state.history.page}&limit=${state.history.limit}`,
+          );
           const data = await res.json();
           const items = data.history || [];
-          document.getElementById("historyCountBadge").textContent =
-            items.length;
+          state.history.totalPages = data.totalPages || 1;
+          const totalCount = data.total ?? items.length;
+          const badge = document.getElementById("historyCountBadge");
+          if (badge) badge.textContent = totalCount;
 
-          if (items.length === 0) {
+          if (reset) {
+            container.innerHTML = "";
+          }
+
+          if (items.length === 0 && state.history.page === 1) {
             container.innerHTML =
               '<div class="empty-state">No tracks played yet. Hit Play to start listening.</div>';
             return;
           }
 
-          container.innerHTML = "";
           for (const item of items) {
             const div = document.createElement("div");
             div.className = "media-row";
@@ -5212,35 +5205,64 @@
             </div>
           `;
 
+            div.addEventListener("click", (e) => {
+              if (!e.target.closest(".row-actions")) {
+                playSpecificTrack(item.torrent_id, item.filename);
+                switchTab("tabPlayer");
+              }
+            });
             div
               .querySelector(".btn-history-play")
-              .addEventListener("click", () => {
+              .addEventListener("click", (e) => {
+                e.stopPropagation();
                 playSpecificTrack(item.torrent_id, item.filename);
                 switchTab("tabPlayer");
               });
             const magBtn = div.querySelector(".btn-history-magnet");
             if (magBtn)
-              magBtn.addEventListener("click", () =>
-                copyMagnetLink(item.magnet, magBtn),
-              );
+              magBtn.addEventListener("click", (e) => {
+                e.stopPropagation();
+                copyMagnetLink(item.magnet, magBtn);
+              });
             div
               .querySelector(".btn-history-goto")
-              .addEventListener("click", () =>
-                goToReleaseInManager(item.torrent_id, item.title),
-              );
+              .addEventListener("click", (e) => {
+                e.stopPropagation();
+                goToReleaseInManager(item.torrent_id, item.title);
+              });
 
             container.appendChild(div);
           }
         } catch (e) {
           console.error("History load error", e);
-          container.innerHTML =
-            '<div class="empty-state">Failed to load history</div>';
+          if (state.history.page === 1) {
+            container.innerHTML =
+              '<div class="empty-state">Failed to load history</div>';
+          }
+        } finally {
+          state.history.isLoading = false;
+          if (loader) loader.style.display = "none";
         }
+      }
+
+      const historyList = document.getElementById("historyList");
+      if (historyList) {
+        historyList.addEventListener("scroll", () => {
+          if (
+            !state.history.isLoading &&
+            state.history.page < state.history.totalPages &&
+            historyList.scrollTop + historyList.clientHeight >=
+              historyList.scrollHeight - 60
+          ) {
+            state.history.page++;
+            loadHistory(false);
+          }
+        });
       }
 
       document
         .getElementById("refreshHistoryBtn")
-        .addEventListener("click", loadHistory);
+        .addEventListener("click", () => loadHistory(true));
 
       // ==================== FAVORITES ====================
       let currentFavFilter = "track";
@@ -5315,19 +5337,32 @@
           </div>
         `;
 
-          div.querySelector(".btn-fav-play").addEventListener("click", () => {
+          div.addEventListener("click", (e) => {
+            if (!e.target.closest(".row-actions")) {
+              playSpecificTrack(
+                item.torrent_id,
+                isTrack ? item.filename : null,
+              );
+              switchTab("tabPlayer");
+            }
+          });
+
+          div.querySelector(".btn-fav-play").addEventListener("click", (e) => {
+            e.stopPropagation();
             playSpecificTrack(item.torrent_id, isTrack ? item.filename : null);
             switchTab("tabPlayer");
           });
           const magBtn = div.querySelector(".btn-fav-magnet");
           if (magBtn)
-            magBtn.addEventListener("click", () =>
-              copyMagnetLink(item.magnet, magBtn),
-            );
+            magBtn.addEventListener("click", (e) => {
+              e.stopPropagation();
+              copyMagnetLink(item.magnet, magBtn);
+            });
 
           div
             .querySelector(".btn-fav-remove")
-            .addEventListener("click", async () => {
+            .addEventListener("click", async (e) => {
+              e.stopPropagation();
               if (isTrack) {
                 await apiFetch("/api/user/favorites/track", {
                   method: "POST",
@@ -5546,11 +5581,13 @@
         tracksBtn.addEventListener("click", async () => {
           if (tracksContainer.classList.contains("open")) {
             tracksContainer.classList.remove("open");
-            tracksBtn.textContent = "Tracks";
+            tracksBtn.classList.remove("active");
+            tracksBtn.title = "Toggle Tracklist";
             return;
           }
           tracksContainer.classList.add("open");
-          tracksBtn.textContent = "Hide";
+          tracksBtn.classList.add("active");
+          tracksBtn.title = "Hide Tracklist";
           tracksContainer.innerHTML =
             '<div class="empty-state" style="padding:1rem;">Loading tracklist...</div>';
 
@@ -5568,18 +5605,9 @@
             tracksContainer.innerHTML = `
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.5rem;padding:0 0.35rem;">
               <span style="font-size:0.78rem;font-weight:600;color:var(--accent);">${files.length} Audio Tracks</span>
-              ${data.magnet || r.magnet ? '<button type="button" class="btn btn-xs btn-card-drawer-magnet">Copy Release Magnet</button>' : ""}
             </div>
             <div class="tracks-sublist" style="display:flex;flex-direction:column;gap:0.15rem;"></div>
           `;
-
-            const copyMag = tracksContainer.querySelector(
-              ".btn-card-drawer-magnet",
-            );
-            if (copyMag)
-              copyMag.addEventListener("click", () =>
-                copyMagnetLink(data.magnet || r.magnet, copyMag),
-              );
 
             const listDiv = tracksContainer.querySelector(".tracks-sublist");
             files.forEach((f, idx) => {
@@ -5590,14 +5618,14 @@
               <span class="track-row-num">${idx + 1}</span>
               <div class="track-row-name" title="${escapeHtml(f.name)}">${escapeHtml(f.name)}</div>
               <span class="track-row-size">${mb} MB</span>
-              <button type="button" class="btn btn-xs btn-primary btn-track-play">Play</button>
+              <button type="button" class="btn btn-xs btn-icon-sm btn-primary btn-track-play" title="Play Track">
+                <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+              </button>
             `;
-              row
-                .querySelector(".btn-track-play")
-                .addEventListener("click", () => {
-                  playSpecificTrack(r.id, f.name);
-                  switchTab("tabPlayer");
-                });
+              row.addEventListener("click", () => {
+                playSpecificTrack(r.id, f.name);
+                switchTab("tabPlayer");
+              });
               listDiv.appendChild(row);
             });
           } catch (e) {

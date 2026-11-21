@@ -624,9 +624,10 @@ app.post('/api/user/favorites/release', (req, res) => {
 
 app.get('/api/user/history', (req, res) => {
   try {
-    const limit = parseInt(req.query.limit, 10) || 60;
-    const history = statements.getUserHistory(req.userId, limit);
-    res.json({ history });
+    const page = parseInt(req.query.page, 10) || 1;
+    const limit = parseInt(req.query.limit, 10) || 40;
+    const result = statements.getUserHistory(req.userId, { page, limit });
+    res.json(result);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
