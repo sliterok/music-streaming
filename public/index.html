@@ -3539,6 +3539,7 @@
         shuffleMode: "radio",
         loopMode: "off",
         drawerTorrentId: null,
+        activeTrackInDrawer: null,
         lastVolume: 0.9,
         zoomWindow: null,
         user: null,
@@ -4716,9 +4717,11 @@
         }
 
         // Auto-update Current Release Tracklist
-        if (state.drawerTorrentId !== data.dbId) {
-          loadCurrentReleaseTracks();
-        } else {
+        if (data.dbId && state.drawerTorrentId !== data.dbId) {
+          if (!isDrawerFetching) {
+            loadCurrentReleaseTracks();
+          }
+        } else if (data.filename) {
           updateCurrentReleaseActiveTrack(data.filename);
         }
 
@@ -5229,12 +5232,15 @@
         return row;
       }
 
+      let isDrawerFetching = false;
       async function loadCurrentReleaseTracks(force = false) {
+        if (isDrawerFetching) return;
         const existingRows = currentTracksList.querySelectorAll(".track-row");
         if (existingRows.length === 0) {
           currentTracksList.innerHTML =
             '<div class="empty-state">Loading release tracklist...</div>';
         }
+        isDrawerFetching = true;
         try {
           const res = await apiFetch("/api/current/files");
           const data = await res.json();
@@ -5247,6 +5253,7 @@
           }
 
           state.drawerTorrentId = data.id;
+          state.activeTrackInDrawer = null;
           const files = data.files || [];
 
           if (data.magnet) {
@@ -5344,13 +5351,22 @@
           }
         } catch (e) {
           console.error("Current files error", e);
-          currentTracksList.innerHTML =
-            '<div class="empty-state">Failed to load tracklist</div>';
+          if (currentTracksList.querySelectorAll(".track-row").length === 0) {
+            currentTracksList.innerHTML =
+              '<div class="empty-state">Failed to load tracklist</div>';
+          }
+        } finally {
+          isDrawerFetching = false;
         }
       }
 
       function updateCurrentReleaseActiveTrack(currentFilename) {
         if (!currentFilename) return;
+        if (state.activeTrackInDrawer === currentFilename) {
+          return;
+        }
+        state.activeTrackInDrawer = currentFilename;
+
         document
           .querySelectorAll("#currentTracksList .track-row")
           .forEach((row) => {
@@ -5370,7 +5386,6 @@
             }
           });
 
-        let foundActiveGrp = null;
         document
           .querySelectorAll("#currentTracksList .album-group")
           .forEach((grp) => {
@@ -5378,17 +5393,10 @@
               (row) => row.dataset.filename === currentFilename,
             );
             grp.classList.toggle("has-playing", hasPlaying);
-            if (hasPlaying) {
-              foundActiveGrp = grp;
-              if (!grp.classList.contains("open")) {
-                grp.classList.add("open");
-              }
+            if (hasPlaying && !grp.classList.contains("open")) {
+              grp.classList.add("open");
             }
           });
-
-        if (foundActiveGrp) {
-          foundActiveGrp.scrollIntoView({ block: "nearest", behavior: "smooth" });
-        }
       }
 
       // ==================== HISTORY ====================
