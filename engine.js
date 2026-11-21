@@ -79,6 +79,20 @@ export function enhanceMagnet(magnet) {
   return m;
 }
 
+export function cleanFilenameDate(str) {
+  if (!str || typeof str !== 'string') return str || '';
+  let s = str;
+  // 1. Bracketed or parenthesized dates: (2010-03-21), [2010.03.21], (21-03-2010), (2010-03)
+  s = s.replace(/\s*[\(\[]\s*(?:(?:19\d{2}|20\d{2})[-./_]\d{1,2}(?:[-./_]\d{1,2})?|\d{1,2}[-./_]\d{1,2}[-./_](?:19\d{2}|20\d{2}))\s*[\)\]]/gi, '');
+  // 2. Bare dates with dash/space prefix: - 2010-03-21, 2010-03-21
+  s = s.replace(/(?:\s*[-–]\s*|\s+)\b(?:(?:19\d{2}|20\d{2})[-./_]\d{1,2}(?:[-./_]\d{1,2})?|\d{1,2}[-./_]\d{1,2}[-./_](?:19\d{2}|20\d{2}))\b/gi, '');
+  // 3. Clean empty parens/brackets
+  s = s.replace(/\s*[\(\[]\s*[\)\]]/g, '');
+  // 4. Clean trailing dashes if date was at end: 'Artist - Track - ' -> 'Artist - Track'
+  s = s.replace(/\s*[-–]\s*$/, '');
+  return s.trim();
+}
+
 export function parseTrackFilename(filename, defaultArtist = '') {
   if (!filename || typeof filename !== 'string') {
     return { title: 'Unknown Track', artist: defaultArtist || '' };
@@ -87,15 +101,39 @@ export function parseTrackFilename(filename, defaultArtist = '') {
   base = base.replace(/_/g, ' ').trim();
   base = base.replace(/^\s*\d{1,4}\s*[-–.]\s*/, '');
   base = base.replace(/^\s*\d{1,4}\s+/, '');
-  const sepMatch = base.match(/^(.+?)\s*[-–]\s*(.+)$/);
+  base = cleanFilenameDate(base);
+
+  let fallbackArtist = defaultArtist || '';
+  if (fallbackArtist && fallbackArtist.includes(' - ')) {
+    const parts = fallbackArtist.split(/\s*[-–]\s*/);
+    if (parts.length > 1 && parts[0].trim()) {
+      fallbackArtist = parts[0].trim();
+    }
+  }
+
+  // 1. Dash separator: prioritize standard ' - ' surrounded by whitespace, or non-digit boundary
+  let sepMatch = base.match(/^(.+?)\s+[-–]\s+(.+)$/);
+  if (!sepMatch) {
+    sepMatch = base.match(/^([^\d].*?)\s*[-–]\s*(.+)$/);
+  }
   if (sepMatch) {
     return {
-      artist: sepMatch[1].trim() || defaultArtist || '',
+      artist: sepMatch[1].trim() || fallbackArtist || '',
       title: sepMatch[2].trim() || base
     };
   }
+
+  // 2. Fallback to @ separator if no dash was found (e.g. 'Artist @ Event')
+  const atMatch = base.match(/^(.+?)\s*@\s*(.+)$/);
+  if (atMatch) {
+    return {
+      artist: atMatch[1].trim() || fallbackArtist || '',
+      title: atMatch[2].trim() || base
+    };
+  }
+
   return {
-    artist: defaultArtist || '',
+    artist: fallbackArtist || '',
     title: base
   };
 }
@@ -907,8 +945,18 @@ export class RadioEngine {
             new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 5000))
           ]);
 
-          if (metadata.common?.title) slot.trackTitle = metadata.common.title;
-          if (metadata.common?.artist) slot.trackArtist = metadata.common.artist;
+          if (metadata.common?.title) {
+            slot.trackTitle = cleanFilenameDate(metadata.common.title);
+          }
+          if (metadata.common?.artist) {
+            slot.trackArtist = metadata.common.artist;
+          } else if (metadata.common?.title) {
+            const parsedFromTitle = parseTrackFilename(metadata.common.title, slot.trackArtist);
+            if (parsedFromTitle.artist && parsedFromTitle.title !== metadata.common.title) {
+              slot.trackArtist = parsedFromTitle.artist;
+              slot.trackTitle = parsedFromTitle.title;
+            }
+          }
 
           if (metadata.common?.picture && metadata.common.picture.length > 0) {
             const pic = metadata.common.picture[0];

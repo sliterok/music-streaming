@@ -1555,8 +1555,8 @@
         display: flex;
         flex-direction: column;
         gap: 0.35rem;
-        max-height: calc(100vh - 20rem);
-        min-height: 320px;
+        max-height: calc(100vh - 22rem);
+        min-height: 240px;
         overflow-y: auto;
         padding-right: 0.25rem;
       }
@@ -1678,8 +1678,8 @@
         display: flex;
         flex-direction: column;
         gap: 0.5rem;
-        max-height: calc(100vh - 20rem);
-        min-height: 320px;
+        max-height: calc(100vh - 27.5rem);
+        min-height: 240px;
         overflow-y: auto;
         padding-right: 0.25rem;
       }
@@ -2335,6 +2335,14 @@
         }
       }
 
+      /* Desktop: Prevent double scrollbars on Library and History tabs */
+      @media (min-width: 901px) {
+        body:has(#tabReleases.active) .views-scroll,
+        body:has(#tabHistory.active) .views-scroll {
+          overflow-y: hidden;
+        }
+      }
+
       /* 4K & Ultra-HD Display Layout */
       @media (min-width: 2400px) {
         .tab-content {
@@ -2343,18 +2351,22 @@
         .tracklist-items {
           max-height: 520px;
         }
-        .releases-scroll-container,
+        .releases-scroll-container {
+          max-height: calc(100vh - 29.5rem);
+        }
         .history-scroll-container {
-          max-height: calc(100vh - 22rem);
+          max-height: calc(100vh - 24rem);
         }
       }
       @media (min-width: 3200px) {
         .tab-content {
           max-width: 1600px;
         }
-        .releases-scroll-container,
+        .releases-scroll-container {
+          max-height: calc(100vh - 30.5rem);
+        }
         .history-scroll-container {
-          max-height: calc(100vh - 22rem);
+          max-height: calc(100vh - 25rem);
         }
       }
     </style>
