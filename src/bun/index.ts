@@ -2,7 +2,8 @@ import path from "node:path";
 import Electrobun, { BrowserWindow, BuildConfig, Tray, Utils, type MenuItemConfig } from "electrobun/main";
 import { startLocalP2PServer, type LocalServerHandle } from "../engine/local-server.ts";
 import { isOpenableExternalUrl } from "../engine/open-external.ts";
-import { formatTrayStats } from "./tray-format.ts";
+import { formatTrayStats, formatTrayTooltip } from "./tray-format.ts";
+import { disposeWindowsTrayMenu, showWindowsTrayMenu } from "./win-tray-menu.ts";
 
 const APP_TITLE = "Torrent Radio";
 const TRAY_REFRESH_MS = 3000;
@@ -72,13 +73,23 @@ async function bootstrapDesktopShell() {
 	async function quitApp() {
 		if (isQuitting) return;
 		isQuitting = true;
-		if (trayTimer) clearInterval(trayTimer);
+		if (trayTimer) {
+			clearInterval(trayTimer);
+			trayTimer = null;
+		}
+		disposeWindowsTrayMenu();
 		try {
 			tray?.remove();
 		} catch {}
+		try {
+			mainWindow?.close();
+		} catch {}
 		await shutdownEngine();
 		try {
-			Utils.quit();
+			Utils.quit(0);
+			setTimeout(() => {
+				process.exit(0);
+			}, 1500).unref();
 		} catch {
 			process.exit(0);
 		}
@@ -124,11 +135,15 @@ async function bootstrapDesktopShell() {
 		if (tab) runInPage(`window.__torrentRadioShell && window.__torrentRadioShell.openTab(${JSON.stringify(tab)})`);
 	}
 
-	function buildTrayMenu(): MenuItemConfig[] {
-		let statsLabel = "Torrent stats unavailable";
+	function getTrayStatsLabel(): string {
 		try {
-			statsLabel = formatTrayStats(server.getTrayStats());
-		} catch {}
+			return formatTrayStats(server.getTrayStats());
+		} catch {
+			return "Torrent stats unavailable";
+		}
+	}
+
+	function buildTrayMenu(statsLabel = getTrayStatsLabel()): MenuItemConfig[] {
 		return [
 			{ type: "normal", label: statsLabel, action: "stats" },
 			{ type: "divider" },
@@ -139,9 +154,36 @@ async function bootstrapDesktopShell() {
 		];
 	}
 
+	function handleTrayAction(action: string) {
+		switch (action) {
+			case "stats":
+				revealWindow("engine");
+				break;
+			case "open-app":
+			case "":
+				revealWindow();
+				break;
+			case "open-browser":
+				Utils.openExternal(server.browserUrl);
+				break;
+			case "quit":
+				void quitApp();
+				break;
+		}
+	}
+
 	function setupTray() {
+		const isWindows = process.platform === "win32";
+		const initialStats = getTrayStatsLabel();
+		const initialTooltip = isWindows ? formatTrayTooltip(APP_TITLE, initialStats) : "";
 		try {
-			tray = new Tray({ title: "", image: trayIconPath(), template: false, width: 18, height: 18 });
+			tray = new Tray({
+				title: initialTooltip,
+				image: trayIconPath(),
+				template: false,
+				width: 18,
+				height: 18,
+			});
 		} catch (err) {
 			console.warn("[Torrent Radio Desktop] Tray unavailable:", err);
 			tray = null;
@@ -153,28 +195,44 @@ async function bootstrapDesktopShell() {
 		}
 		const activeTray = tray;
 		if (!activeTray) return;
-		activeTray.setMenu(buildTrayMenu());
+
+		if (isWindows) {
+			// Electrobun 2.0.8 sets MNS_NOTIFYBYPOS on Windows tray menus, silently dropping
+			// every menu click (blackboardsh/electrobun#649). Skip setMenu() so clicks emit
+			// "tray-clicked" and render our own native Win32 popup menu instead.
+			let lastTooltip = initialTooltip;
+			trayTimer = setInterval(() => {
+				if (isQuitting) return;
+				const nextTooltip = formatTrayTooltip(APP_TITLE, getTrayStatsLabel());
+				if (nextTooltip !== lastTooltip) {
+					lastTooltip = nextTooltip;
+					activeTray.setTitle(nextTooltip);
+				}
+			}, TRAY_REFRESH_MS);
+
+			activeTray.on("tray-clicked", () => {
+				if (isQuitting) return;
+				void showWindowsTrayMenu(buildTrayMenu()).then((action) => {
+					if (action && !isQuitting) handleTrayAction(action);
+				});
+			});
+			return;
+		}
+
+		let lastStatsLabel = initialStats;
+		activeTray.setMenu(buildTrayMenu(lastStatsLabel));
 		trayTimer = setInterval(() => {
-			if (!isQuitting) activeTray.setMenu(buildTrayMenu());
+			if (isQuitting) return;
+			const nextStats = getTrayStatsLabel();
+			if (nextStats !== lastStatsLabel) {
+				lastStatsLabel = nextStats;
+				activeTray.setMenu(buildTrayMenu(nextStats));
+			}
 		}, TRAY_REFRESH_MS);
 
 		activeTray.on("tray-clicked", (event) => {
 			const action = (event as { data?: { action?: string } })?.data?.action ?? "";
-			switch (action) {
-				case "stats":
-					revealWindow("engine");
-					break;
-				case "open-app":
-				case "":
-					revealWindow();
-					break;
-				case "open-browser":
-					Utils.openExternal(server.browserUrl);
-					break;
-				case "quit":
-					void quitApp();
-					break;
-			}
+			handleTrayAction(action);
 		});
 	}
 
@@ -183,6 +241,11 @@ async function bootstrapDesktopShell() {
 
 	Electrobun.events.on("before-quit", () => {
 		isQuitting = true;
+		if (trayTimer) {
+			clearInterval(trayTimer);
+			trayTimer = null;
+		}
+		disposeWindowsTrayMenu();
 		void shutdownEngine();
 	});
 	// macOS: clicking the dock icon brings the hidden window back.

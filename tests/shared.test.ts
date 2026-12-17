@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { formatTrayStats } from "../src/bun/tray-format.ts";
+import { formatTrayStats, formatTrayTooltip } from "../src/bun/tray-format.ts";
+import { escapeWinMenuLabel, prepareWinTrayMenu } from "../src/bun/win-tray-menu.ts";
 import { formatBytes, formatRate, formatTime, formatYearRange } from "../src/client/lib/format.ts";
 import { extractFolderYear, fileMatchesName, groupReleaseFiles } from "../src/client/lib/tracks.ts";
 import { getHeightsForTrack, resolveZoomWindow } from "../src/client/lib/waveform.ts";
@@ -93,6 +94,39 @@ describe("tray label", () => {
 		expect(label).toContain("↑");
 		expect(label).toContain("↓");
 		expect(formatTrayStats({ downloadSpeed: 0, uploadSpeed: 0, peers: 0, seeds: 0, slaves: 0 })).not.toContain("remote");
+	});
+
+	test("formats and clamps the Windows tray tooltip", () => {
+		expect(formatTrayTooltip("Torrent Radio", "↑ 0 KB/s  ↓ 0 KB/s")).toBe("Torrent Radio — ↑ 0 KB/s  ↓ 0 KB/s");
+		expect(formatTrayTooltip("Torrent Radio", "")).toBe("Torrent Radio");
+		const longTooltip = formatTrayTooltip("Torrent Radio", "x".repeat(200));
+		expect(longTooltip.length).toBe(120);
+		expect(longTooltip.endsWith("…")).toBe(true);
+	});
+
+	test("prepares Win32 tray menu entries with command IDs and escaped labels", () => {
+		expect(escapeWinMenuLabel("Rock & Roll")).toBe("Rock && Roll");
+		const { entries, actionsById } = prepareWinTrayMenu([
+			{ type: "normal", label: "↑ 0 KB/s  ↓ 0 KB/s", action: "stats" },
+			{ type: "divider" },
+			{ type: "normal", label: "Hidden", action: "hidden", hidden: true },
+			{ type: "normal", label: "Open & Focus", action: "open-app", checked: true },
+			{ type: "normal", label: "Disabled", action: "noop", enabled: false },
+			{ type: "separator" },
+			{ type: "normal", label: "Quit", action: "quit" },
+		]);
+		expect(entries).toEqual([
+			{ type: "item", id: 1001, label: "↑ 0 KB/s  ↓ 0 KB/s", enabled: true, checked: false },
+			{ type: "separator" },
+			{ type: "item", id: 1002, label: "Open && Focus", enabled: true, checked: true },
+			{ type: "item", id: 1003, label: "Disabled", enabled: false, checked: false },
+			{ type: "separator" },
+			{ type: "item", id: 1004, label: "Quit", enabled: true, checked: false },
+		]);
+		expect(actionsById.get(1001)).toBe("stats");
+		expect(actionsById.get(1002)).toBe("open-app");
+		expect(actionsById.get(1003)).toBe("noop");
+		expect(actionsById.get(1004)).toBe("quit");
 	});
 });
 

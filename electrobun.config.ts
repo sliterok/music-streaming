@@ -1,7 +1,29 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { ElectrobunConfig } from "electrobun";
 import pkg from "./package.json";
 
-const buildVdsUrl = (process.env.VDS_URL || process.env.APP_URL || "http://localhost:3000")
+function readDotEnvVdsUrl(): string | undefined {
+	const envPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".env");
+	if (!fs.existsSync(envPath)) return undefined;
+	const found: Record<string, string> = {};
+	try {
+		for (const line of fs.readFileSync(envPath, "utf8").split("\n")) {
+			const trimmed = line.trim();
+			if (!trimmed || trimmed.startsWith("#")) continue;
+			const eq = trimmed.indexOf("=");
+			if (eq <= 0) continue;
+			const key = trimmed.slice(0, eq).trim();
+			if (key !== "VDS_URL" && key !== "APP_URL") continue;
+			const value = trimmed.slice(eq + 1).trim().replace(/^["']|["']$/g, "");
+			if (value) found[key] = value;
+		}
+	} catch {}
+	return found.VDS_URL || found.APP_URL;
+}
+
+const buildVdsUrl = (process.env.VDS_URL || process.env.APP_URL || readDotEnvVdsUrl() || "http://localhost:3000")
 	.trim()
 	.replace(/\/+$/, "");
 
