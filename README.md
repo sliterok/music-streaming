@@ -173,15 +173,15 @@ native WebRTC addon needs). It packages NSIS + portable zip, `.deb`/`.rpm`/AppIm
 
 ```sh
 pnpm typecheck      # strict tsc over server, engine, shell, client and tests
-pnpm test           # bun test --isolate
+pnpm test           # runs each tests/*.test.ts file in its own Bun process
 pnpm check          # typecheck + test + web build
 ```
 
 `.github/workflows/ci.yml` runs the same checks on pushes and pull requests.
 
-- **Test isolation:** tests run with `--isolate` (a fresh global per file). The engine tests
-  run a real WebTorrent client, and handles it leaves behind after `destroy()` could
-  otherwise crash later files.
+- **Test isolation:** `scripts/run-tests.ts` runs each test file in its own Bun process. The
+  engine and remote-streaming tests load native N-API addons (`utp-native`, `node-datachannel`)
+  whose process-global state cannot be safely reset in-place by `bun test --isolate`.
 - **Electrobun SDK types:** `electrobun prepare` projects the SDK into the git-ignored
   `.hutch/devkit`. Until it has run, `tsconfig.json` resolves `electrobun` to
   `types/electrobun.d.ts`, which declares the part of the SDK the shell uses, so
