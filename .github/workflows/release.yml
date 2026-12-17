@@ -15,8 +15,26 @@ permissions:
   contents: write
 
 jobs:
+  verify:
+    name: Typecheck & test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: pnpm
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - run: pnpm install --no-frozen-lockfile
+      - run: pnpm run typecheck
+      - run: pnpm test
+
   build-desktop:
     name: Build (${{ matrix.label }})
+    needs: verify
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -31,7 +49,9 @@ jobs:
           - os: macos-latest
             arch: arm64
             label: macos-arm64
-          - os: macos-latest
+          # Native Intel runner: the WebRTC addon (node-datachannel) is only
+          # embedded when the build runs on the target architecture.
+          - os: macos-15-intel
             arch: x64
             label: macos-x64
 
@@ -39,18 +59,18 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 22 LTS
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js 24 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version: "1.4.5"
 
       - name: Install Linux system & packaging dependencies
         if: runner.os == 'Linux'
@@ -115,7 +135,7 @@ jobs:
         env:
           CI: "true"
           ELECTROBUN_ARCH: ${{ matrix.arch }}
-        run: node scripts/package-release.mjs ${{ matrix.arch }}
+        run: bun scripts/package-release.ts ${{ matrix.arch }}
 
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4

@@ -1,0 +1,432 @@
+import crypto from "node:crypto";
+import type { IncomingMessage, Server as HttpServer } from "node:http";
+import type { Duplex } from "node:stream";
+import { WebSocket, WebSocketServer } from "ws";
+import { describeDevice } from "../shared/rtc-protocol.ts";
+import type {
+	IceServerEntry,
+	IceServersPayload,
+	SignalClientRole,
+	SignalMessage,
+	SignalSlaveSummary,
+} from "../shared/types.ts";
+import { statements } from "./db.ts";
+
+const FALLBACK_SECRET = crypto.randomBytes(32).toString("hex");
+const MAX_SLAVES_PER_ROOM = 8;
+const MAX_SIGNAL_MESSAGE_BYTES = 64 * 1024;
+export const CLOSE_REPLACED = 4000;
+const CLOSE_KICKED = 4001;
+
+function getSigningSecret(): string {
+	return process.env.SESSION_SECRET || process.env.GITHUB_CLIENT_SECRET || FALLBACK_SECRET;
+}
+
+function base64UrlEncode(buf: Buffer | string): string {
+	const b = typeof buf === "string" ? Buffer.from(buf, "utf8") : buf;
+	return b.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function base64UrlDecode(str: string): Buffer {
+	const padded = str.replace(/-/g, "+").replace(/_/g, "/");
+	const padLen = (4 - (padded.length % 4)) % 4;
+	return Buffer.from(padded + "=".repeat(padLen), "base64");
+}
+
+function hmacSign(data: string): string {
+	return base64UrlEncode(crypto.createHmac("sha256", getSigningSecret()).update(data).digest());
+}
+
+function safeCompareStrings(a: string, b: string): boolean {
+	const bufA = Buffer.from(a, "utf8");
+	const bufB = Buffer.from(b, "utf8");
+	return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
+}
+
+export function signUserSessionToken(userId: number, ttlMs = 30 * 24 * 60 * 60 * 1000): string {
+	const payload = base64UrlEncode(JSON.stringify({ uid: userId, exp: Date.now() + ttlMs }));
+	return `${payload}.${hmacSign(payload)}`;
+}
+
+export function verifyUserSessionToken(token: string | null | undefined): number | null {
+	if (!token || typeof token !== "string") return null;
+	const parts = token.split(".");
+	if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
+	if (!safeCompareStrings(hmacSign(parts[0]), parts[1])) return null;
+	try {
+		const decoded = JSON.parse(base64UrlDecode(parts[0]).toString("utf8")) as { uid?: number; exp?: number };
+		if (!decoded.uid || !decoded.exp || Date.now() > decoded.exp) return null;
+		return Number(decoded.uid);
+	} catch {
+		return null;
+	}
+}
+
+export interface OAuthStatePayload {
+	nonce: string;
+	desktopPort: number | null;
+	desktopNonce: string | null;
+	exp: number;
+}
+
+export function signOAuthState(input: { desktopPort?: number | null; desktopNonce?: string | null }): string {
+	const payloadObj: OAuthStatePayload = {
+		nonce: crypto.randomBytes(12).toString("hex"),
+		desktopPort: input.desktopPort ?? null,
+		desktopNonce: input.desktopNonce ?? null,
+		exp: Date.now() + 10 * 60 * 1000,
+	};
+	const encoded = base64UrlEncode(JSON.stringify(payloadObj));
+	return `${encoded}.${hmacSign(encoded)}`;
+}
+
+export function verifyOAuthState(raw: string | null | undefined): OAuthStatePayload | null {
+	if (!raw || typeof raw !== "string") return null;
+	const parts = raw.split(".");
+	if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
+	if (!safeCompareStrings(hmacSign(parts[0]), parts[1])) return null;
+	try {
+		const parsed = JSON.parse(base64UrlDecode(parts[0]).toString("utf8")) as OAuthStatePayload;
+		if (!parsed.exp || Date.now() > parsed.exp) return null;
+		return parsed;
+	} catch {
+		return null;
+	}
+}
+
+const pendingOneTimeTickets = new Map<string, { userId: number; expiresAt: number }>();
+
+export function createOneTimeAuthTicket(userId: number, ttlMs = 90_000): string {
+	const now = Date.now();
+	for (const [k, v] of pendingOneTimeTickets) {
+		if (now > v.expiresAt) pendingOneTimeTickets.delete(k);
+	}
+	const ticketId = crypto.randomBytes(24).toString("hex");
+	pendingOneTimeTickets.set(ticketId, { userId, expiresAt: now + ttlMs });
+	return `${ticketId}.${hmacSign(ticketId)}`;
+}
+
+export function consumeOneTimeAuthTicket(rawTicket: string | null | undefined): number | null {
+	if (!rawTicket || typeof rawTicket !== "string") return null;
+	const parts = rawTicket.split(".");
+	if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
+	if (!safeCompareStrings(hmacSign(parts[0]), parts[1])) return null;
+	const record = pendingOneTimeTickets.get(parts[0]);
+	pendingOneTimeTickets.delete(parts[0]);
+	if (!record || Date.now() > record.expiresAt) return null;
+	return record.userId;
+}
+
+const turnCache = new Map<number, { iceServers: IceServerEntry[]; expiresAt: number }>();
+
+export function isTurnConfigured(): boolean {
+	return Boolean(getTurnKeyId() && getTurnApiToken());
+}
+
+function getTurnKeyId(): string {
+	return (
+		process.env.CF_TURN_KEY_ID ||
+		process.env.CF_TURN_TOKEN_ID ||
+		process.env.CLOUDFLARE_TURN_KEY_ID ||
+		""
+	).trim();
+}
+
+function getTurnApiToken(): string {
+	return (process.env.CF_TURN_API_TOKEN || process.env.CLOUDFLARE_TURN_API_TOKEN || "").trim();
+}
+
+/** Free Cloudflare STUN plus short-lived Cloudflare Realtime TURN credentials when configured. */
+export async function getIceServersForUser(userId: number): Promise<IceServersPayload> {
+	const defaultStun: IceServerEntry[] = [{ urls: ["stun:stun.cloudflare.com:3478"] }];
+	const turnKeyId = getTurnKeyId();
+	const turnApiToken = getTurnApiToken();
+	if (!turnKeyId || !turnApiToken) {
+		return { iceServers: defaultStun, turnConfigured: false };
+	}
+
+	const cached = turnCache.get(userId);
+	if (cached && Date.now() < cached.expiresAt) {
+		return { iceServers: cached.iceServers, turnConfigured: true };
+	}
+
+	try {
+		const url = `https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(turnKeyId)}/credentials/generate-ice-servers`;
+		const res = await fetch(url, {
+			method: "POST",
+			headers: {
+				Authorization: `Bearer ${turnApiToken}`,
+				"Content-Type": "application/json",
+			},
+			body: JSON.stringify({ ttl: 86400, customIdentifier: `tr_user_${userId}` }),
+		});
+		if (res.ok) {
+			const data = (await res.json()) as { iceServers?: IceServerEntry[] | IceServerEntry };
+			const rawList = Array.isArray(data.iceServers) ? data.iceServers : data.iceServers ? [data.iceServers] : [];
+			if (rawList.length > 0) {
+				const hasStun = rawList.some((entry) => {
+					const urls = Array.isArray(entry.urls) ? entry.urls : [entry.urls];
+					return urls.some((s) => String(s).startsWith("stun:"));
+				});
+				const combined = hasStun ? rawList : [...defaultStun, ...rawList];
+				turnCache.set(userId, { iceServers: combined, expiresAt: Date.now() + 10 * 60 * 1000 });
+				return { iceServers: combined, turnConfigured: true };
+			}
+		} else {
+			console.warn("[Cloudflare TURN] Non-OK response:", res.status);
+		}
+	} catch (err) {
+		console.warn("[Cloudflare TURN] Failed to generate credentials:", (err as Error).message);
+	}
+
+	return { iceServers: defaultStun, turnConfigured: false };
+}
+
+export function parseCookieHeader(cookieHeader: string | undefined, name: string): string | null {
+	if (!cookieHeader) return null;
+	for (const part of cookieHeader.split(";")) {
+		const eq = part.indexOf("=");
+		if (eq === -1) continue;
+		if (part.slice(0, eq).trim() === name) {
+			try {
+				return decodeURIComponent(part.slice(eq + 1).trim());
+			} catch {
+				return null;
+			}
+		}
+	}
+	return null;
+}
+
+interface SlaveConn extends SignalSlaveSummary {
+	ws: WebSocket;
+}
+
+interface UserSignalRoom {
+	userId: number;
+	master: { ws: WebSocket; connectedAt: number; runtime?: string } | null;
+	slaves: Map<string, SlaveConn>;
+}
+
+const rooms = new Map<number, UserSignalRoom>();
+
+function sendWsJson(ws: WebSocket, msg: SignalMessage) {
+	if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
+}
+
+export function hasActiveMasterForUser(userId: number): boolean {
+	const room = rooms.get(userId);
+	return Boolean(room?.master && room.master.ws.readyState === WebSocket.OPEN);
+}
+
+/**
+ * Only a valid signed session token for a GitHub account may join a room, so a
+ * spoofed `radio_user_id` cookie can never reach another account's master.
+ */
+export function resolveSignalUser(req: IncomingMessage, parsedUrl: URL): number | null {
+	const authHeader = req.headers.authorization;
+	const bearerToken = authHeader?.startsWith("Bearer ") ? authHeader.slice(7).trim() : null;
+	const userId =
+		verifyUserSessionToken(bearerToken) ||
+		verifyUserSessionToken(parsedUrl.searchParams.get("auth_token")) ||
+		verifyUserSessionToken(parseCookieHeader(req.headers.cookie, "radio_auth_token"));
+	if (!userId) return null;
+	const user = statements.getUser(userId);
+	return user && user.oauth_provider === "github" ? user.id : null;
+}
+
+function rejectUpgrade(socket: Duplex, status: string) {
+	try {
+		socket.write(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+	} catch {}
+	socket.destroy();
+}
+
+function parseSignal(raw: unknown): SignalMessage | null {
+	try {
+		const parsed = JSON.parse(String(raw)) as SignalMessage;
+		return parsed && typeof parsed === "object" && typeof parsed.type === "string" ? parsed : null;
+	} catch {
+		return null;
+	}
+}
+
+function slaveSummaries(room: UserSignalRoom): SignalSlaveSummary[] {
+	return Array.from(room.slaves.values()).map(({ peerId, userAgent, deviceName, connectedAt }) => ({
+		peerId,
+		userAgent,
+		deviceName,
+		connectedAt,
+	}));
+}
+
+function attachMaster(room: UserSignalRoom, ws: WebSocket, parsedUrl: URL) {
+	const userId = room.userId;
+	if (room.master && room.master.ws !== ws) {
+		try {
+			room.master.ws.close(CLOSE_REPLACED, "Replaced by a newer desktop session");
+		} catch {}
+	}
+	const connectedAt = Date.now();
+	const runtime = (parsedUrl.searchParams.get("runtime") || "bun").slice(0, 32);
+	room.master = { ws, connectedAt, runtime };
+
+	sendWsJson(ws, { type: "room-state", masterOnline: true, masterInfo: { connectedAt, runtime }, slaves: slaveSummaries(room) });
+	for (const slave of room.slaves.values()) {
+		sendWsJson(slave.ws, { type: "room-state", masterOnline: true, masterInfo: { connectedAt, runtime }, selfPeerId: slave.peerId });
+	}
+
+	ws.on("message", (rawData) => {
+		const activeRoom = rooms.get(userId);
+		if (!activeRoom || activeRoom.master?.ws !== ws) return;
+		const msg = parseSignal(rawData);
+		if (!msg) return;
+
+		if (msg.type === "rtc-offer" || msg.type === "rtc-answer" || msg.type === "rtc-candidate") {
+			if (!msg.targetPeerId) return;
+			const target = activeRoom.slaves.get(msg.targetPeerId);
+			if (target) sendWsJson(target.ws, { ...msg, fromPeerId: "master", targetPeerId: undefined });
+		} else if (msg.type === "kick-slave") {
+			const target = activeRoom.slaves.get(msg.targetPeerId);
+			if (target) {
+				sendWsJson(target.ws, { type: "kicked", reason: "Disconnected by the desktop app" });
+				try {
+					target.ws.close(CLOSE_KICKED, "Disconnected by Master");
+				} catch {}
+				activeRoom.slaves.delete(msg.targetPeerId);
+			}
+		}
+	});
+
+	ws.on("close", () => {
+		const activeRoom = rooms.get(userId);
+		if (!activeRoom) return;
+		if (activeRoom.master?.ws === ws) {
+			activeRoom.master = null;
+			for (const slave of activeRoom.slaves.values()) {
+				sendWsJson(slave.ws, { type: "room-state", masterOnline: false, selfPeerId: slave.peerId });
+			}
+		}
+		if (!activeRoom.master && activeRoom.slaves.size === 0) rooms.delete(userId);
+	});
+}
+
+function attachSlave(room: UserSignalRoom, ws: WebSocket, req: IncomingMessage, parsedUrl: URL) {
+	const userId = room.userId;
+	if (room.slaves.size >= MAX_SLAVES_PER_ROOM) {
+		ws.close(1013, "Too many devices connected to this account");
+		return;
+	}
+
+	const ua = String(req.headers["user-agent"] || "").slice(0, 240);
+	const customDevice = parsedUrl.searchParams.get("device")?.trim().slice(0, 64);
+	const peerId = `slave_${crypto.randomBytes(6).toString("hex")}`;
+	const slave: SlaveConn = {
+		peerId,
+		ws,
+		userAgent: ua,
+		deviceName: customDevice || describeDevice(ua),
+		connectedAt: Date.now(),
+	};
+	room.slaves.set(peerId, slave);
+
+	sendWsJson(ws, {
+		type: "room-state",
+		masterOnline: Boolean(room.master && room.master.ws.readyState === WebSocket.OPEN),
+		masterInfo: room.master ? { connectedAt: room.master.connectedAt, runtime: room.master.runtime } : null,
+		selfPeerId: peerId,
+	});
+	if (room.master) {
+		sendWsJson(room.master.ws, {
+			type: "slave-joined",
+			peerId,
+			userAgent: slave.userAgent,
+			deviceName: slave.deviceName,
+			connectedAt: slave.connectedAt,
+		});
+	}
+
+	ws.on("message", (rawData) => {
+		const activeRoom = rooms.get(userId);
+		if (!activeRoom?.master || activeRoom.slaves.get(peerId)?.ws !== ws) return;
+		const msg = parseSignal(rawData);
+		if (!msg) return;
+		if (msg.type === "rtc-offer" || msg.type === "rtc-answer" || msg.type === "rtc-candidate") {
+			sendWsJson(activeRoom.master.ws, { ...msg, fromPeerId: peerId, targetPeerId: undefined });
+		}
+	});
+
+	ws.on("close", () => {
+		const activeRoom = rooms.get(userId);
+		if (!activeRoom) return;
+		if (activeRoom.slaves.get(peerId)?.ws === ws) {
+			activeRoom.slaves.delete(peerId);
+			if (activeRoom.master) sendWsJson(activeRoom.master.ws, { type: "slave-left", peerId });
+		}
+		if (!activeRoom.master && activeRoom.slaves.size === 0) rooms.delete(userId);
+	});
+}
+
+export function attachSignalingServer(httpServer: HttpServer) {
+	const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_SIGNAL_MESSAGE_BYTES });
+
+	httpServer.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+		let parsedUrl: URL;
+		try {
+			parsedUrl = new URL(req.url || "/", "http://localhost");
+		} catch {
+			socket.destroy();
+			return;
+		}
+		if (parsedUrl.pathname !== "/api/signal") {
+			socket.destroy();
+			return;
+		}
+
+		const userId = resolveSignalUser(req, parsedUrl);
+		if (!userId) {
+			rejectUpgrade(socket, "401 Unauthorized");
+			return;
+		}
+
+		wss.handleUpgrade(req, socket, head, (ws) => {
+			const role: SignalClientRole = parsedUrl.searchParams.get("role") === "master" ? "master" : "slave";
+			let room = rooms.get(userId);
+			if (!room) {
+				room = { userId, master: null, slaves: new Map() };
+				rooms.set(userId, room);
+			}
+
+			const tracked = ws as WebSocket & { isAlive?: boolean };
+			tracked.isAlive = true;
+			ws.on("pong", () => {
+				tracked.isAlive = true;
+			});
+			ws.on("error", (err) => console.warn("[Signal] Socket error:", err.message));
+
+			if (role === "master") attachMaster(room, ws, parsedUrl);
+			else attachSlave(room, ws, req, parsedUrl);
+		});
+	});
+
+	// 25s heartbeat keeps sockets alive behind Cloudflare and reaps dead clients.
+	const heartbeatInterval = setInterval(() => {
+		for (const client of wss.clients) {
+			const c = client as WebSocket & { isAlive?: boolean };
+			if (c.isAlive === false) {
+				try {
+					c.terminate();
+				} catch {}
+				continue;
+			}
+			c.isAlive = false;
+			try {
+				c.ping();
+			} catch {}
+		}
+	}, 25_000);
+	heartbeatInterval.unref?.();
+	httpServer.on("close", () => clearInterval(heartbeatInterval));
+
+	return wss;
+}

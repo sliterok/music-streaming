@@ -1,0 +1,168 @@
+# Torrent Radio
+
+An open-source internet radio that plays music straight from BitTorrent. Pick a station
+(genres and eras) and Torrent Radio streams tracks from a large catalog of music releases,
+prefetching the next one while the current one plays.
+
+- **Desktop app (Windows, Linux, macOS):** runs the BitTorrent engine on your machine and
+  plays everything locally. It lives in the system tray when you close the window.
+- **Your other devices:** a phone or another browser signed in with the same GitHub
+  account streams from your desktop over an encrypted WebRTC connection.
+- **Web demo:** without a desktop app the hosted site still lets you browse the catalog,
+  tune stations, keep favorites and history, and sign in.
+
+The server that hosts the web UI never carries torrent traffic.
+
+## How it fits together
+
+```mermaid
+flowchart LR
+  subgraph VDS["VDS (behind Cloudflare)"]
+    UI["Web UI (Preact)"]
+    API["Catalog · Auth · Favorites · History"]
+    SIG["WebRTC signaling room per account"]
+  end
+  subgraph Desktop["Desktop app (Electrobun + Bun)"]
+    WV["WebView → hosted UI"]
+    ENG["BitTorrent engine on 127.0.0.1:port (token)"]
+    MR["Master relay (WebRTC)"]
+  end
+  Phone["Phone / other browser (Slave)"]
+  Swarm(("BitTorrent peers"))
+
+  WV -- "HTTP Range stream" --> ENG
+  ENG <--> Swarm
+  MR -- "signed session" --> SIG
+  Phone -- "same GitHub account" --> SIG
+  MR <-. "DataChannel: control + audio (direct or TURN)" .-> Phone
+  WV --> UI
+  Phone --> UI
+```
+
+1. **Local engine.** The desktop shell starts a WebTorrent engine on `127.0.0.1` with a random
+   per-launch token and loads the hosted UI with `?port=…&token=…`. The engine only answers
+   requests carrying the token, and browsers only from the VDS origin.
+2. **Playback.** One persistent `<audio>` element plays the engine's HTTP stream. Track changes
+   swap `src` straight to the prefetched track, a silent keepalive bridges any gap, and media
+   metadata is updated in place. Windows SMTC and Android media controls stay attached
+   across tracks.
+3. **Remote devices.** When you sign in on the desktop, the engine joins a signaling room
+   scoped to your GitHub account (one Master, up to 8 Slaves). A signed-in phone opens a
+   WebRTC connection to it (Cloudflare STUN, plus Cloudflare Realtime TURN when configured).
+   Control messages and audio travel over DataChannels. The phone receives the current and
+   next track as Blobs, so lock-screen playback and scrubbing are native.
+4. **Catalog and accounts** live on the VDS: the release catalog, Radio Tuner rules, favorites,
+   history, and GitHub sign-in.
+
+## Features
+
+- **System tray:** closing the window hides it. The tray menu shows live torrent stats
+  (↑/↓ speed, peers/seeds; click to open the Engine tab), *Open in App*, *Open in Browser*
+  (the same session in your default browser) and *Quit*, which stops the engine cleanly.
+- **Engine tab:**
+  - **Desktop:** live swarm metrics, prefetch state, memory/cache use, connected devices
+    (device, Direct vs TURN path, rate, bytes sent, RTT, current transfer, Disconnect)
+    and seeding controls.
+  - **Remote device:** a compact link status card.
+- **Seeding** is off by default. You can seed only the current file, the last *N* releases,
+  or recent releases up to a size limit. Cached torrents are shown with per-torrent stats
+  and can be removed.
+- **GitHub sign-in from the desktop app** opens your system browser. The result comes back
+  through a loopback callback (`http://127.0.0.1:<port>/auth/callback`) and the app signs
+  itself in.
+- **Magnet links** ("Open in torrent client") are handed to the OS from inside the app.
+- **Playback handover:** starting playback on one device pauses it on the others, so
+  the shared engine only advances once.
+
+## Repository layout
+
+| Path | What lives there |
+| :--- | :--- |
+| `src/server/` | VDS: Express API, SQLite catalog (`better-sqlite3` on Node, `bun:sqlite` on Bun), GitHub OAuth, WebSocket signaling |
+| `src/engine/` | Local BitTorrent engine (WebTorrent), token-protected HTTP bridge, seeding policy, WebRTC master relay (`node-datachannel`) |
+| `src/bun/` | Electrobun desktop shell: window lifecycle, tray, loopback auth and native-addon shims |
+| `src/client/` | Preact + TypeScript web UI, built by Vite into `public/` |
+| `src/shared/` | Types and the Master↔Slave DataChannel protocol shared by every side |
+| `tests/` | `bun test` suites, including an end-to-end WebRTC Master↔Slave test |
+| `scripts/` | Electrobun build hooks and the release packager |
+| `in-browser/` | Console helpers for collecting catalog magnets |
+
+Everything is strict TypeScript, with no runtime-specific syntax (`erasableSyntaxOnly`), so
+Node ≥ 22.18 and Bun both run the sources directly.
+
+## Running the VDS (web UI + catalog + auth)
+
+Requirements: Node ≥ 22.18, pnpm 10, Bun ≥ 1.4 (for tests and scripts).
+
+```sh
+pnpm install
+pnpm build          # builds the web UI into public/
+pnpm import         # optional: import in-browser/magnets.json into radio.db
+pnpm start          # node src/server/server.ts  (or: pnpm start:bun)
+```
+
+Configuration comes from the environment or a `.env` file in the project root:
+
+| Variable | Purpose |
+| :--- | :--- |
+| `PORT` | HTTP port (default `3000`) |
+| `APP_URL` | Public URL of the site, e.g. `https://radio.example.com`. Used for the OAuth callback (`<APP_URL>/auth`). |
+| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | GitHub OAuth app credentials |
+| `SESSION_SECRET` | Secret for signed session tokens (falls back to the GitHub client secret) |
+| `CF_TURN_KEY_ID`, `CF_TURN_API_TOKEN` | Cloudflare Realtime TURN key: remote devices behind strict NATs can then connect through a relay |
+| `RADIO_DB_PATH` | SQLite file (default `radio.db`) |
+| `DESKTOP_RELEASE_URL` | Download link shown in the web demo (default: latest GitHub release) |
+| `ENABLE_DEV_LOGIN` | `1` enables the shared "@octocat" demo sign-in. It's on by default only while OAuth isn't configured. |
+| `ALLOW_OAUTH_SETUP_UI` | `1` keeps the in-app OAuth credential form available after OAuth is configured |
+
+Behind Cloudflare, keep WebSockets enabled: signaling uses `/api/signal`.
+
+For UI work, run the VDS on `:3000` and start `pnpm dev:web`. Vite serves the UI on `:5173` and
+proxies the API, auth and signaling routes.
+
+## Desktop app
+
+```sh
+VDS_URL=https://radio.example.com pnpm desktop:build   # Electrobun bundle into artifacts/
+pnpm desktop:package                                   # installers & portable archives into releases/
+pnpm desktop:dev                                       # development run
+```
+
+`VDS_URL` is baked into the build; at runtime `VDS_URL`/`APP_URL` override it.
+Engine preferences (seeding) are stored in the app's user-data folder.
+
+Without the desktop shell, `pnpm start:local [VDS_URL]` runs the same engine under Bun and
+prints a browser URL that connects the web UI to it.
+
+Opening the app in a regular browser via *Open in Browser* makes a public site talk to
+`127.0.0.1`. Recent Chromium versions may ask you to allow local network access.
+
+### Releases
+
+Pushing a `v*` tag runs `.github/workflows/release.yml`. It typechecks and tests, then
+builds on Windows x64, Linux x64, macOS arm64 and macOS x64 (on an Intel runner, which the
+native WebRTC addon needs). It packages NSIS + portable zip, `.deb`/`.rpm`/AppImage and
+`.dmg`, and publishes a GitHub release with SHA-256 checksums. Set the repository variable
+`VDS_URL` to your hosted site.
+
+## Development
+
+```sh
+pnpm typecheck      # strict tsc over server, engine, shell, client and tests
+pnpm test           # bun test
+pnpm check          # typecheck + test + web build
+```
+
+`.github/workflows/ci.yml` runs the same checks on pushes and pull requests.
+
+## Security model
+
+- **Local bridge:** a random per-launch token guards it, and requests from any browser origin
+  other than the VDS are refused.
+- **GitHub accounts:** identified only by an HMAC-signed session token (HttpOnly cookie or
+  `Authorization: Bearer`). Bare ids are accepted only for guest profiles.
+- **Signaling:** sockets need a valid signed session, and rooms are keyed by account. Only one
+  desktop per account acts as Master; a newer one takes over.
+- **Desktop sign-in:** the hand-off is bound to a nonce created by the local engine and carries
+  only a one-time, 90-second ticket, which the app exchanges for its session cookie.
+- **External links:** the desktop app hands only `http(s)` and `magnet:` links to the OS.

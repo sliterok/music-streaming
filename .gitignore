@@ -12,3 +12,9 @@ dist/
 artifacts/
 releases/
 *.tsbuildinfo
+
+# Web UI build output (`pnpm build`), served by the VDS
+public/
+
+# Console bundles of the in-browser catalog helpers (`bun build in-browser/*.ts`)
+in-browser/*.js

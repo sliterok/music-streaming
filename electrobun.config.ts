@@ -1,11 +1,7 @@
 import type { ElectrobunConfig } from "electrobun";
 import pkg from "./package.json";
 
-const buildVdsUrl = (
-	process.env.VDS_URL ||
-	process.env.APP_URL ||
-	"http://localhost:3000"
-)
+const buildVdsUrl = (process.env.VDS_URL || process.env.APP_URL || "http://localhost:3000")
 	.trim()
 	.replace(/\/+$/, "");
 
@@ -25,12 +21,17 @@ export default {
 				"node-datachannel": "./src/bun/shims/node-datachannel.ts",
 			},
 		},
+		copy: {
+			"assets/icon-32.png": "views/assets/tray-icon.png",
+			"assets/icon.ico": "views/assets/tray-icon.ico",
+		},
 		mac: {
 			bundleMode: "expanded",
 			bundleCEF: false,
 			codesign: false,
 			notarize: false,
 			createDmg: true,
+			icons: "assets/icon.iconset",
 		},
 		linux: {
 			bundleCEF: false,
@@ -39,7 +40,7 @@ export default {
 		win: {
 			bundleCEF: false,
 			codesign: false,
-			icon: "assets/icon.png",
+			icon: "assets/icon.ico",
 		},
 	},
 	scripts: {
@@ -47,7 +48,8 @@ export default {
 		postWrap: "./scripts/postWrap.ts",
 	},
 	runtime: {
-		exitOnLastWindowClosed: true,
+		// The app lives in the tray when its window is closed; "Quit" in the tray menu exits.
+		exitOnLastWindowClosed: false,
 		rpcTransport: "native",
 		vdsUrl: buildVdsUrl,
 	},

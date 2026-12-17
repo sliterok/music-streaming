@@ -1,0 +1,4 @@
+[test]
+root = "./tests"
+# Points the catalog DB at a temp file and pins secrets before any module loads.
+preload = ["./tests/setup.ts"]
