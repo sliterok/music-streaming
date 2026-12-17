@@ -172,9 +172,52 @@ jobs:
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
+      - name: Generate install instructions for release notes
+        shell: bash
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          cat <<'EOF' > release-body.md
+          ## Installation
+
+          ### Windows (x64)
+          - **Installer (recommended):** Download and run `TorrentRadio-__VERSION__-windows-x64-setup.exe`.
+          - **Portable:** Extract `TorrentRadio-__VERSION__-windows-x64-portable.zip` and run `Torrent Radio.bat`.
+          - *Unsigned build note:* If Windows SmartScreen warns about an unrecognized app, click **More info** → **Run anyway**.
+
+          ### Linux (x64)
+          Requires glibc 2.38+ and WebKitGTK 4.1 (Ubuntu 24.04+, Debian 13+, Fedora 39+, Arch).
+          - **Debian / Ubuntu (`.deb`):**
+            ```sh
+            sudo apt install ./TorrentRadio-__VERSION__-linux-amd64.deb
+            ```
+            *(Using `apt install ./…` automatically installs required GTK/WebKitGTK libraries. Uninstall anytime with `sudo apt remove torrent-radio`.)*
+          - **Fedora / RHEL (`.rpm`):**
+            ```sh
+            sudo dnf install ./TorrentRadio-__VERSION__-linux-x86_64.rpm
+            ```
+          - **Portable (`.AppImage`):**
+            ```sh
+            chmod +x TorrentRadio-__VERSION__-linux-x86_64.AppImage
+            ./TorrentRadio-__VERSION__-linux-x86_64.AppImage
+            ```
+
+          ### macOS
+          - Download `TorrentRadio-__VERSION__-macos-arm64.dmg` (Apple Silicon) or `TorrentRadio-__VERSION__-macos-x64.dmg` (Intel), open it, and drag **Torrent Radio** into **Applications**.
+          - *Unsigned build note:* If macOS Gatekeeper blocks the first launch, run:
+            ```sh
+            xattr -dr com.apple.quarantine "/Applications/Torrent Radio.app"
+            ```
+
+          Checksums for all downloads are in `SHA256SUMS.txt`.
+
+          ---
+          EOF
+          sed -i "s|__VERSION__|${VER}|g" release-body.md
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          body_path: release-body.md
           generate_release_notes: true
           files: |
             dist-releases/*

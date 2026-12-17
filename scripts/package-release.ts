@@ -210,7 +210,7 @@ function packageLinux(stageDir: string) {
 
 	fs.writeFileSync(
 		path.join(appDir, "torrent-radio"),
-		'#!/bin/sh\nSELF="$(readlink -f "$0")"\nHERE="$(dirname "$SELF")"\ncd "$HERE/bin" || exit 1\nexec ./launcher "$@"\n',
+		'#!/bin/sh\nSELF="$(readlink -f "$0")"\nHERE="$(dirname "$SELF")"\nexport LD_LIBRARY_PATH="$HERE/bin${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"\ncd "$HERE/bin" || exit 1\nexec ./launcher "$@"\n',
 		{ mode: 0o755 },
 	);
 
@@ -242,8 +242,7 @@ Version: ${version}
 Section: sound
 Priority: optional
 Architecture: ${debArch}
-Depends: libgtk-3-0, libwebkit2gtk-4.1-0 | libwebkit2gtk-4.0-37
-Recommends: libayatana-appindicator3-1 | libappindicator3-1
+Depends: libc6 (>= 2.38), libstdc++6 (>= 13.1), libgtk-3-0t64 | libgtk-3-0, libwebkit2gtk-4.1-0, libayatana-appindicator3-1 | libappindicator3-1, librsvg2-2
 Maintainer: Torrent Radio <noreply@github.com>
 Description: Zero-server P2P BitTorrent music radio desktop client
 `,
@@ -265,7 +264,7 @@ Release: 1
 Summary: Zero-server P2P BitTorrent music radio desktop client
 License: MIT
 AutoReqProv: no
-Requires: gtk3
+Requires: gtk3, webkit2gtk4.1, libappindicator-gtk3, librsvg2
 
 %description
 Zero-server P2P BitTorrent music radio desktop client.
@@ -303,7 +302,7 @@ cp "${iconSrc}" %{buildroot}/usr/share/icons/hicolor/256x256/apps/torrent-radio.
 		fs.cpSync(appDir, path.join(appDirRoot, "opt", "torrent-radio"), { recursive: true });
 		fs.writeFileSync(
 			path.join(appDirRoot, "AppRun"),
-			'#!/bin/sh\nSELF="$(readlink -f "$0")"\nHERE="$(dirname "$SELF")"\ncd "$HERE/opt/torrent-radio/bin" || exit 1\nexec ./launcher "$@"\n',
+			'#!/bin/sh\nSELF="$(readlink -f "$0")"\nHERE="$(dirname "$SELF")"\nexport LD_LIBRARY_PATH="$HERE/opt/torrent-radio/bin${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"\ncd "$HERE/opt/torrent-radio/bin" || exit 1\nexec ./launcher "$@"\n',
 			{ mode: 0o755 },
 		);
 		fs.writeFileSync(path.join(appDirRoot, "torrent-radio.desktop"), desktopEntry.replace("Exec=torrent-radio", "Exec=AppRun"));
