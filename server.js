@@ -1,14 +1,12 @@
 import express from 'express';
-import mime from 'mime-types';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { RadioEngine } from './engine.js';
-import db, { statements, normalizeGenreQuery } from './db.js';
+import { statements, normalizeGenreQuery } from './db.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-// Load .env if present
+// Load .env if present (do not overwrite existing environment variables)
 if (fs.existsSync('.env')) {
   try {
     const envContent = fs.readFileSync('.env', 'utf8');
@@ -16,8 +14,9 @@ if (fs.existsSync('.env')) {
       const trimmed = line.trim();
       if (!trimmed || trimmed.startsWith('#')) continue;
       const [key, ...rest] = trimmed.split('=');
-      if (key && rest.length > 0) {
-        process.env[key.trim()] = rest.join('=').trim().replace(/^["']|["']$/g, '');
+      const k = key?.trim();
+      if (k && rest.length > 0 && process.env[k] === undefined) {
+        process.env[k] = rest.join('=').trim().replace(/^["']|["']$/g, '');
       }
     }
   } catch (err) {
@@ -27,17 +26,16 @@ if (fs.existsSync('.env')) {
 
 let GITHUB_CLIENT_ID = process.env.GITHUB_CLIENT_ID || '';
 let GITHUB_CLIENT_SECRET = process.env.GITHUB_CLIENT_SECRET || '';
-let APP_URL = process.env.APP_URL || '';
+let APP_URL = process.env.VDS_URL || process.env.APP_URL || '';
 
-const app = express();
-const engine = new RadioEngine();
+export const app = express();
 
 app.set('trust proxy', true);
-app.use(express.json());
+app.use(express.json({ limit: '1mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 
 function getAppBaseUrl(req) {
-  const envUrl = process.env.APP_URL || APP_URL;
+  const envUrl = process.env.VDS_URL || process.env.APP_URL || APP_URL;
   if (envUrl && envUrl.trim()) {
     return envUrl.trim().replace(/\/+$/, '');
   }
@@ -46,13 +44,63 @@ function getAppBaseUrl(req) {
   return `${proto}://${host}`;
 }
 
-// Middleware: extract authenticated user (OAuth-ready, defaults to user 1)
-// Cookie helper
+function getDesktopReleaseUrl() {
+  return (
+    process.env.DESKTOP_RELEASE_URL ||
+    process.env.GITHUB_RELEASE_URL ||
+    'https://github.com/sliterok/music-streaming/releases/latest'
+  );
+}
+
 function getCookie(req, name) {
   const cookieHeader = req.headers.cookie;
   if (!cookieHeader) return null;
   const match = cookieHeader.match(new RegExp('(^|;\\s*)(' + name + ')=([^;]*)'));
   return match ? decodeURIComponent(match[3]) : null;
+}
+
+function parseYearValue(val) {
+  if (val === null || val === undefined || val === '' || String(val).toLowerCase() === 'all') {
+    return null;
+  }
+  const num = parseInt(val, 10);
+  return Number.isInteger(num) && num > 0 ? num : null;
+}
+
+function getUserActiveFilter(userId) {
+  const settings = statements.getUserSettings(userId);
+  let query = { conjunction: 'AND', groups: [] };
+  let yearFrom = null;
+  let yearTo = null;
+
+  if (settings?.filter_json) {
+    try {
+      const parsed =
+        typeof settings.filter_json === 'string'
+          ? JSON.parse(settings.filter_json)
+          : settings.filter_json;
+      if (parsed) {
+        query = normalizeGenreQuery(parsed.genreConstructor || parsed);
+        yearFrom = parseYearValue(parsed.yearFrom);
+        yearTo = parseYearValue(parsed.yearTo);
+      }
+    } catch {}
+  }
+
+  const flatGenres = [];
+  for (const g of query.groups) {
+    for (const item of g.genres) {
+      if (!flatGenres.includes(item)) flatGenres.push(item);
+    }
+  }
+
+  return {
+    genreConstructor: query,
+    genres: flatGenres,
+    genreMode: query.groups[0]?.operator || 'OR',
+    yearFrom,
+    yearTo
+  };
 }
 
 // Global CORS & Auth Middleware
@@ -64,7 +112,6 @@ app.use((req, res, next) => {
   let userId = rawId ? parseInt(rawId, 10) : null;
 
   if (!userId || isNaN(userId)) {
-    // Auto-create guest user for brand new visitor
     const guest = statements.createGuestUser();
     userId = guest.id;
     res.setHeader('Set-Cookie', `radio_user_id=${userId}; Path=/; Max-Age=31536000; SameSite=Lax`);
@@ -81,15 +128,38 @@ app.use((req, res, next) => {
 
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Range, x-user-id');
-  res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Content-Length, Accept-Ranges');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Range, x-user-id, x-device-id');
   if (req.method === 'OPTIONS') return res.sendStatus(200);
 
   next();
 });
 
+// Public App Config (VDS mode + Desktop Release Download URL)
+app.get('/api/config', (req, res) => {
+  res.json({
+    mode: 'vds',
+    torrentTrafficOnVds: false,
+    releaseDownloadUrl: getDesktopReleaseUrl()
+  });
+});
+
+// Explicitly disable P2P streaming endpoints on VDS
+app.get('/api/stream', (req, res) => {
+  res.status(403).json({
+    error: 'Audio P2P streaming runs locally in the Torrent Radio desktop app.',
+    demoMode: true,
+    releaseDownloadUrl: getDesktopReleaseUrl()
+  });
+});
+
+app.get('/api/cover', (req, res) => {
+  res.status(404).json({
+    error: 'Cover extraction runs locally in the Torrent Radio desktop app.',
+    demoMode: true
+  });
+});
+
 // GITHUB OAUTH ROUTES
-// 1. Initiate OAuth
 app.get('/auth/github', (req, res) => {
   if (!GITHUB_CLIENT_ID) {
     return res.redirect('/?auth_modal=setup');
@@ -100,7 +170,6 @@ app.get('/auth/github', (req, res) => {
   res.redirect(authUrl);
 });
 
-// 2. GitHub Callback at /auth (Exact requested redirect url)
 app.get('/auth', async (req, res) => {
   const { code, error, error_description } = req.query;
 
@@ -135,7 +204,6 @@ app.get('/auth', async (req, res) => {
 
     const accessToken = tokenData.access_token;
 
-    // Fetch user profile from GitHub
     const ghUserRes = await fetch('https://api.github.com/user', {
       headers: {
         'Authorization': `Bearer ${accessToken}`,
@@ -207,7 +275,6 @@ app.post('/api/auth/config', (req, res) => {
   res.json({ success: true, isConfigured: Boolean(GITHUB_CLIENT_ID && GITHUB_CLIENT_SECRET) });
 });
 
-// Dev / Demo login for instant testing without setting GitHub app keys
 app.post('/api/auth/dev-login', (req, res) => {
   const { username = 'octocat' } = req.body || {};
   const user = statements.findOrCreateGitHubUser({
@@ -220,7 +287,7 @@ app.post('/api/auth/dev-login', (req, res) => {
   if (prevUserId && prevUserId !== user.id) {
     try {
       statements.migrateUserData(prevUserId, user.id);
-    } catch (e) {}
+    } catch {}
   }
   res.setHeader('Set-Cookie', `radio_user_id=${user.id}; Path=/; Max-Age=2592000; SameSite=Lax`);
   res.json({ success: true, user });
@@ -232,7 +299,7 @@ app.post('/api/auth/logout', (req, res) => {
   res.json({ success: true, guestId: guest.id });
 });
 
-// MediaSession Artwork Endpoint
+// MediaSession Artwork SVG Fallback Endpoint
 app.get('/api/artwork', (req, res) => {
   const size = parseInt(req.query.size, 10) || 512;
   const svg = `
@@ -276,216 +343,107 @@ app.get('/api/artwork', (req, res) => {
   res.send(svg.trim());
 });
 
-// Stream audio with HTTP Range support
-app.get('/api/stream', (req, res) => {
-  const slot = engine.getSlotForStream(req.query.slotId);
-  if (!slot || !slot.file || slot.torrent?.destroyed || slot.file.destroyed) {
-    return res.status(503).json({ error: 'Stream not ready' });
-  }
-
-  const file = slot.file;
-  const totalSize = file.length;
-  const contentType = mime.lookup(file.name) || 'audio/mpeg';
-  const range = req.headers.range;
-
+// VDS User State & Demo Status Endpoint (zero P2P)
+app.get('/api/status', (req, res) => {
   try {
-    if (range) {
-      const parts = range.replace(/bytes=/, '').split('-');
-      const start = parseInt(parts[0], 10);
-      const end = parts[1] ? Math.min(parseInt(parts[1], 10), totalSize - 1) : totalSize - 1;
+    const settings = statements.getUserSettings(req.userId);
+    const currentFilter = getUserActiveFilter(req.userId);
 
-      if (isNaN(start) || start >= totalSize || end < start) {
-        res.status(416).set('Content-Range', `bytes */${totalSize}`);
-        return res.end();
-      }
-
-      const chunkSize = end - start + 1;
-      res.writeHead(206, {
-        'Content-Range': `bytes ${start}-${end}/${totalSize}`,
-        'Accept-Ranges': 'bytes',
-        'Content-Length': chunkSize,
-        'Content-Type': contentType,
-        'Cache-Control': 'no-store'
-      });
-
-      const stream = file.createReadStream({ start, end });
-      stream.on('error', (err) => {
-        console.warn('[Stream Error]', err.message);
-        if (!res.headersSent) res.status(500).end();
-        else res.end();
-      });
-      res.on('close', () => {
-        try { stream.destroy(); } catch {}
-      });
-      stream.pipe(res);
-    } else {
-      res.writeHead(200, {
-        'Content-Length': totalSize,
-        'Accept-Ranges': 'bytes',
-        'Content-Type': contentType,
-        'Cache-Control': 'no-store'
-      });
-
-      const stream = file.createReadStream();
-      stream.on('error', (err) => {
-        console.warn('[Stream Error]', err.message);
-        if (!res.headersSent) res.status(500).end();
-        else res.end();
-      });
-      res.on('close', () => {
-        try { stream.destroy(); } catch {}
-      });
-      stream.pipe(res);
+    let previewRelease = null;
+    if (settings?.last_torrent_id) {
+      previewRelease = statements.getTorrentById.get(settings.last_torrent_id) || null;
     }
-  } catch (err) {
-    console.warn('[Stream Handler Error]', err.message);
-    if (!res.headersSent) {
-      res.status(500).json({ error: err.message });
-    } else {
-      res.end();
+    if (!previewRelease) {
+      const picked = statements.pickRandomActiveBatch({
+        limit: 1,
+        genreConstructor: currentFilter.genreConstructor,
+        yearFrom: currentFilter.yearFrom,
+        yearTo: currentFilter.yearTo
+      });
+      previewRelease = picked[0] || null;
     }
-  }
-});
 
-// Serve Album / Track Cover Art
-app.get('/api/cover', async (req, res) => {
-  try {
-    const { torrentId, slotId, f } = req.query;
-    const cover = await engine.getCoverArt(torrentId, slotId, f);
-    if (!cover || !cover.buffer) {
-      return res.status(404).json({ error: 'No cover art found' });
-    }
-    res.set({
-      'Content-Type': cover.mime || 'image/jpeg',
-      'Content-Length': cover.buffer.length,
-      'Cache-Control': 'public, max-age=3600'
-    });
-    res.end(cover.buffer);
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
+    const isReleaseFav = previewRelease?.id
+      ? statements.isReleaseFavorite(previewRelease.id, req.userId)
+      : false;
+    const previewFilename = settings?.last_filename || '';
+    const isTrackFav =
+      previewRelease?.title && previewFilename
+        ? statements.isTrackFavorite(previewRelease.title, previewFilename, req.userId)
+        : false;
 
-// Engine Status
-app.get('/api/status', async (req, res) => {
-  try {
-    const status = await engine.getStatus(req.userId);
-    res.json(status);
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// Engine Playback Controls
-app.post('/api/skip', async (req, res) => {
-  try {
-    const activeDeviceId = req.body?.deviceId || req.headers['x-device-id'] || null;
-    const status = await engine.skip(false, req.userId, activeDeviceId);
-    res.json(status);
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.post('/api/prev', async (req, res) => {
-  try {
-    const activeDeviceId = req.body?.deviceId || req.headers['x-device-id'] || null;
-    const status = await engine.prev(req.userId, activeDeviceId);
-    res.json(status);
-  } catch (err) {
-    res.status(400).json({ error: err.message });
-  }
-});
-
-app.post('/api/ban', async (req, res) => {
-  try {
-    const activeDeviceId = req.body?.deviceId || req.headers['x-device-id'] || null;
-    const status = await engine.skip(true, req.userId, activeDeviceId);
-    res.json(status);
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.post('/api/pin', async (req, res) => {
-  try {
-    const { torrentId } = req.body || {};
-    const status = await engine.togglePinRelease(torrentId ? parseInt(torrentId, 10) : null, req.userId);
-    res.json(status);
-  } catch (err) {
-    res.status(400).json({ error: err.message });
-  }
-});
-
-// Rebranded Album Mode endpoint (alias to pin)
-app.post('/api/album-mode', async (req, res) => {
-  try {
-    const { torrentId } = req.body || {};
-    const status = await engine.togglePinRelease(torrentId ? parseInt(torrentId, 10) : null, req.userId);
-    res.json(status);
-  } catch (err) {
-    res.status(400).json({ error: err.message });
-  }
-});
-
-app.post('/api/user/playback', async (req, res) => {
-  try {
-    const { volume, position, duration, isPlaying, shuffle, shuffleMode, loopMode, deviceId } = req.body || {};
-    const activeDeviceId = deviceId || req.headers['x-device-id'] || null;
-    const status = await engine.updatePlaybackState(req.userId, {
-      volume,
-      position,
-      duration,
-      isPlaying,
-      shuffle,
-      shuffleMode,
-      loopMode,
-      deviceId: activeDeviceId
-    });
-    res.json(status);
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.post('/api/play', async (req, res) => {
-  try {
-    const { torrentId, filename, deviceId } = req.body || {};
-    if (!torrentId) return res.status(400).json({ error: 'Missing torrentId' });
-    const activeDeviceId = deviceId || req.headers['x-device-id'] || null;
-    const status = await engine.playSpecificTrack({
-      torrentId: parseInt(torrentId, 10),
-      filename,
-      deviceId: activeDeviceId
-    }, req.userId);
-    res.json(status);
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// Current Release Tracks Inspection (Includes Magnet)
-app.get('/api/current/files', async (req, res) => {
-  try {
-    const data = await engine.getCurrentReleaseFiles(req.userId);
-    res.json(data);
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// Inspect Any Release Files
-app.get('/api/releases/:id/files', async (req, res) => {
-  try {
-    const id = parseInt(req.params.id, 10);
-    const row = statements.getTorrentById.get(id);
-    if (!row) return res.status(404).json({ error: 'Release not found' });
-    const files = await engine.inspectTorrentFiles(id);
     res.json({
-      id,
-      title: row.title,
-      magnet: row.magnet,
-      files
+      demoMode: true,
+      dbId: previewRelease?.id ?? null,
+      title: previewRelease?.title ?? 'Torrent Radio Catalog',
+      releaseTitle: previewRelease?.title ?? '—',
+      trackTitle: previewFilename || previewRelease?.title || 'Select a station or browse releases',
+      trackArtist: 'Desktop App Required for P2P Playback',
+      filename: previewFilename,
+      magnet: previewRelease?.magnet ?? null,
+      genre: previewRelease?.genre ?? null,
+      year: previewRelease?.year ?? null,
+      year_start: previewRelease?.year_start ?? previewRelease?.year ?? null,
+      year_end: previewRelease?.year_end ?? previewRelease?.year ?? null,
+      peers: 0,
+      downloadSpeed: 0,
+      progress: 0,
+      nextTrackReady: false,
+      isReleaseFavorite: isReleaseFav,
+      isTrackFavorite: isTrackFav,
+      currentFilter,
+      volume: settings.volume ?? 0.9,
+      playbackPosition: settings.playback_position ?? 0,
+      playbackDuration: settings.playback_duration ?? 0,
+      playbackState: settings.playback_state || 'paused',
+      shuffleMode: settings.shuffle_mode || 'radio',
+      activeDeviceId: settings.active_device_id || null,
+      loopMode: settings.loop_mode || 'off',
+      coverUrl: null
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Catalog Candidate Picker for Local P2P Engine & Demo Preview
+app.post('/api/catalog/pick', (req, res) => {
+  try {
+    const body = req.body || {};
+    const hasExplicitFilter =
+      body.genreConstructor !== undefined ||
+      body.genres !== undefined ||
+      body.genre !== undefined ||
+      body.yearFrom !== undefined ||
+      body.yearTo !== undefined ||
+      body.year !== undefined;
+
+    const activeFilter = getUserActiveFilter(req.userId);
+    const filterParams = hasExplicitFilter
+      ? {
+          genreConstructor: body.genreConstructor,
+          genres: body.genres,
+          genre: body.genre,
+          genreMode: body.genreMode,
+          yearFrom: body.yearFrom,
+          yearTo: body.yearTo,
+          year: body.year
+        }
+      : {
+          genreConstructor: activeFilter.genreConstructor,
+          yearFrom: activeFilter.yearFrom,
+          yearTo: activeFilter.yearTo
+        };
+
+    const releases = statements.pickRandomActiveBatch({
+      ...filterParams,
+      limit: body.limit || 8,
+      excludeIds: Array.isArray(body.excludeIds) ? body.excludeIds : []
+    });
+
+    res.json({
+      releases,
+      currentFilter: activeFilter
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -493,13 +451,16 @@ app.get('/api/releases/:id/files', async (req, res) => {
 });
 
 // Filters & Constructor
-app.get('/api/filters', async (req, res) => {
-  const status = await engine.getStatus(req.userId);
-  res.json({
-    genres: statements.getDistinctGenres(),
-    years: statements.getDistinctYears(),
-    currentFilter: status.currentFilter
-  });
+app.get('/api/filters', (req, res) => {
+  try {
+    res.json({
+      genres: statements.getDistinctGenres(),
+      years: statements.getDistinctYears(),
+      currentFilter: getUserActiveFilter(req.userId)
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 app.post('/api/filter/count', (req, res) => {
@@ -520,19 +481,42 @@ app.post('/api/filter/count', (req, res) => {
   }
 });
 
-app.post('/api/filter', async (req, res) => {
+app.post('/api/filter', (req, res) => {
   try {
     const { genreConstructor, genres, genre, genreMode, yearFrom, yearTo, year } = req.body || {};
-    const status = await engine.setFilter({
-      genreConstructor,
-      genres,
-      genre,
-      genreMode,
-      yearFrom,
-      yearTo,
-      year
-    }, req.userId);
-    res.json(status);
+    const query = normalizeGenreQuery(genreConstructor || { genres, genre, genreMode });
+
+    let targetYearFrom = parseYearValue(yearFrom !== undefined ? yearFrom : year);
+    let targetYearTo = parseYearValue(yearTo !== undefined ? yearTo : year);
+    if (targetYearFrom !== null && targetYearTo !== null && targetYearFrom > targetYearTo) {
+      const tmp = targetYearFrom;
+      targetYearFrom = targetYearTo;
+      targetYearTo = tmp;
+    }
+
+    const matching = statements.countMatching.get({
+      genreConstructor: query,
+      yearFrom: targetYearFrom,
+      yearTo: targetYearTo
+    });
+
+    if (!matching || matching.count === 0) {
+      return res.status(400).json({ error: 'No active releases found matching filter query.' });
+    }
+
+    const persistedFilter = {
+      ...query,
+      yearFrom: targetYearFrom,
+      yearTo: targetYearTo
+    };
+    statements.updateUserSettings(req.userId, { filter_json: persistedFilter });
+
+    const currentFilter = getUserActiveFilter(req.userId);
+    res.json({
+      success: true,
+      matchingCount: matching.count,
+      currentFilter
+    });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -570,6 +554,51 @@ app.post('/api/user/settings', (req, res) => {
   }
 });
 
+app.post('/api/user/playback', (req, res) => {
+  try {
+    const {
+      volume,
+      position,
+      duration,
+      isPlaying,
+      shuffle,
+      shuffleMode,
+      loopMode,
+      deviceId,
+      last_torrent_id,
+      last_filename
+    } = req.body || {};
+    const activeDeviceId = deviceId || req.headers['x-device-id'] || undefined;
+
+    const updates = {};
+    if (volume !== undefined && volume !== null) updates.volume = volume;
+    if (position !== undefined && position !== null) updates.playback_position = position;
+    if (duration !== undefined && duration !== null) updates.playback_duration = duration;
+    if (isPlaying !== undefined && isPlaying !== null) {
+      updates.playback_state = isPlaying ? 'playing' : 'paused';
+    }
+    if (shuffleMode !== undefined && shuffleMode !== null) updates.shuffle_mode = shuffleMode;
+    else if (shuffle !== undefined && shuffle !== null) updates.shuffle = shuffle;
+    if (loopMode !== undefined && loopMode !== null) updates.loop_mode = loopMode;
+    if (activeDeviceId !== undefined) updates.active_device_id = activeDeviceId;
+    if (last_torrent_id !== undefined) updates.last_torrent_id = last_torrent_id;
+    if (last_filename !== undefined) updates.last_filename = last_filename;
+
+    const settings = statements.updateUserSettings(req.userId, updates);
+    res.json({
+      volume: settings.volume,
+      playbackPosition: settings.playback_position,
+      playbackDuration: settings.playback_duration,
+      playbackState: settings.playback_state,
+      shuffleMode: settings.shuffle_mode,
+      loopMode: settings.loop_mode,
+      activeDeviceId: settings.active_device_id
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.get('/api/user/favorites', (req, res) => {
   try {
     const favorites = statements.getUserFavorites(req.userId);
@@ -582,25 +611,18 @@ app.get('/api/user/favorites', (req, res) => {
 app.post('/api/user/favorites/track', (req, res) => {
   try {
     const { title, filename, genre, year_start, year_end, torrent_id } = req.body || {};
-    const targetTitle = title || engine.currentSlot?.title;
-    const targetFilename = filename || engine.currentSlot?.filename;
-    const targetGenre = genre || engine.currentSlot?.genre;
-    const targetYearStart = year_start || engine.currentSlot?.year_start;
-    const targetYearEnd = year_end || engine.currentSlot?.year_end;
-    const targetTorrentId = torrent_id || engine.currentSlot?.dbId;
-
-    if (!targetTitle || !targetFilename) {
+    if (!title || !filename) {
       return res.status(400).json({ error: 'Missing title or filename' });
     }
 
     const isFavorite = statements.toggleFavoriteTrack(
       {
-        title: targetTitle,
-        filename: targetFilename,
-        genre: targetGenre,
-        year_start: targetYearStart,
-        year_end: targetYearEnd,
-        torrent_id: targetTorrentId
+        title,
+        filename,
+        genre: genre ?? null,
+        year_start: year_start ?? null,
+        year_end: year_end ?? null,
+        torrent_id: torrent_id ?? null
       },
       req.userId
     );
@@ -613,7 +635,7 @@ app.post('/api/user/favorites/track', (req, res) => {
 
 app.post('/api/user/favorites/release', (req, res) => {
   try {
-    const id = parseInt(req.body.id || req.body.torrent_id || engine.currentSlot?.dbId, 10);
+    const id = parseInt(req.body?.id || req.body?.torrent_id, 10);
     if (!id) return res.status(400).json({ error: 'Missing release id' });
     const isFavorite = statements.toggleFavoriteRelease(id, req.userId);
     res.json({ success: true, isFavorite });
@@ -633,18 +655,80 @@ app.get('/api/user/history', (req, res) => {
   }
 });
 
-// Releases Manager
+app.post('/api/user/history', (req, res) => {
+  try {
+    const { torrent_id, title, filename, genre, year_start, year_end } = req.body || {};
+    const tid = parseInt(torrent_id, 10);
+    if (!tid || !title || !filename) {
+      return res.status(400).json({ error: 'Missing torrent_id, title, or filename' });
+    }
+
+    statements.markPlayed.run(Date.now(), tid);
+    const info = statements.addUserHistory(req.userId, {
+      torrent_id: tid,
+      title,
+      filename,
+      genre: genre ?? null,
+      year_start: year_start ?? null,
+      year_end: year_end ?? null
+    });
+    statements.updateUserSettings(req.userId, {
+      last_torrent_id: tid,
+      last_filename: filename,
+      playback_position: 0
+    });
+
+    res.json({
+      success: true,
+      historyId: Number(info.lastInsertRowid)
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/user/history/prev', (req, res) => {
+  try {
+    const currentHistoryId = req.query.currentHistoryId
+      ? parseInt(req.query.currentHistoryId, 10)
+      : null;
+    const prevItem = statements.getPreviousUserHistory(req.userId, currentHistoryId);
+    if (!prevItem) {
+      return res.status(404).json({ error: 'No previous track in history.' });
+    }
+    res.json({
+      historyId: prevItem.id,
+      filename: prevItem.filename,
+      release: {
+        id: prevItem.torrent_id,
+        title: prevItem.release_title || prevItem.title,
+        magnet: prevItem.magnet,
+        genre: prevItem.release_genre ?? prevItem.genre,
+        year: prevItem.release_year ?? prevItem.year_start,
+        year_start: prevItem.release_year_start ?? prevItem.year_start,
+        year_end: prevItem.release_year_end ?? prevItem.year_end
+      }
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Releases Manager & Cached File Lists (Zero P2P on VDS)
 app.get('/api/releases', (req, res) => {
   try {
     const { page, limit, search, status, sortBy, order } = req.query;
-    const result = statements.getReleases({
-      page,
-      limit,
-      search,
-      status,
-      sortBy,
-      order
-    }, req.userId);
+    const result = statements.getReleases(
+      {
+        page,
+        limit,
+        search,
+        status,
+        sortBy,
+        order
+      },
+      req.userId
+    );
     res.json(result);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -671,10 +755,70 @@ app.get('/api/releases/:id', (req, res) => {
   }
 });
 
+app.get('/api/releases/:id/files', (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const row = statements.getFileList.get(id);
+    if (!row) return res.status(404).json({ error: 'Release not found' });
+
+    let files = [];
+    let cached = false;
+    if (row.file_list) {
+      try {
+        const parsed = JSON.parse(row.file_list);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          files = parsed;
+          cached = true;
+        }
+      } catch {}
+    }
+
+    res.json({
+      id,
+      title: row.title,
+      magnet: row.magnet,
+      files,
+      cached
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/releases/:id/files', (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const row = statements.getTorrentById.get(id);
+    if (!row) return res.status(404).json({ error: 'Release not found' });
+
+    const rawFiles = req.body?.files;
+    if (!Array.isArray(rawFiles) || rawFiles.length === 0) {
+      return res.status(400).json({ error: 'Missing files list' });
+    }
+
+    const cleanFiles = rawFiles
+      .slice(0, 600)
+      .filter((f) => f && typeof f.name === 'string' && f.name.trim())
+      .map((f) => ({
+        name: String(f.name).slice(0, 500),
+        path: String(f.path || f.name).slice(0, 800),
+        length: Math.max(0, parseInt(f.length, 10) || 0)
+      }));
+
+    if (cleanFiles.length > 0) {
+      statements.updateFileList.run(JSON.stringify(cleanFiles), id);
+    }
+
+    res.json({ success: true, id, count: cleanFiles.length });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.post('/api/releases/:id/status', (req, res) => {
   try {
     const id = parseInt(req.params.id, 10);
-    const { status } = req.body;
+    const { status } = req.body || {};
     if (!['active', 'banned', 'dead'].includes(status)) {
       return res.status(400).json({ error: 'Invalid status' });
     }
@@ -685,12 +829,11 @@ app.post('/api/releases/:id/status', (req, res) => {
   }
 });
 
-const PORT = process.env.PORT || 3000;
-
-app.listen(PORT, () => {
-  console.log(`Radio Server running at http://localhost:${PORT}`);
-});
-
-engine.init().catch((err) => {
-  console.error('[Engine Init Error]', err.message);
-});
+const currentFile = fileURLToPath(import.meta.url);
+const invokedFile = process.argv[1] ? path.resolve(process.argv[1]) : '';
+if (invokedFile && currentFile.toLowerCase() === invokedFile.toLowerCase()) {
+  const PORT = process.env.PORT || 3000;
+  app.listen(PORT, () => {
+    console.log(`[VDS Server] Web UI + Catalog + Auth running at http://localhost:${PORT} (zero torrent traffic)`);
+  });
+}

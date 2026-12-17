@@ -2163,6 +2163,106 @@
         }
       }
 
+      /* Demo Mode Banner & Desktop Download Prompt */
+      .demo-banner {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 1rem;
+        padding: 0.9rem 1.15rem;
+        border-radius: var(--radius-md);
+        background: linear-gradient(
+          135deg,
+          rgba(56, 189, 248, 0.12) 0%,
+          rgba(129, 140, 248, 0.12) 100%
+        );
+        border: 1px solid rgba(56, 189, 248, 0.35);
+        flex-wrap: wrap;
+      }
+      .demo-banner-main {
+        display: flex;
+        align-items: flex-start;
+        gap: 0.75rem;
+        min-width: 240px;
+        flex: 1;
+      }
+      .demo-banner-icon {
+        width: 34px;
+        height: 34px;
+        border-radius: 9px;
+        background: rgba(56, 189, 248, 0.16);
+        color: var(--accent);
+        display: grid;
+        place-items: center;
+        flex-shrink: 0;
+      }
+      .demo-banner-title {
+        font-size: 0.86rem;
+        font-weight: 700;
+        color: #fff;
+        display: flex;
+        align-items: center;
+        gap: 0.45rem;
+      }
+      .demo-tag {
+        display: inline-flex;
+        align-items: center;
+        padding: 0.1rem 0.48rem;
+        border-radius: 99px;
+        font-size: 0.68rem;
+        font-weight: 700;
+        letter-spacing: 0.05em;
+        text-transform: uppercase;
+        background: rgba(245, 158, 11, 0.18);
+        color: var(--pin);
+        border: 1px solid rgba(245, 158, 11, 0.4);
+      }
+      .demo-banner-desc {
+        font-size: 0.79rem;
+        color: var(--text-secondary);
+        margin-top: 0.18rem;
+        line-height: 1.45;
+      }
+      .demo-banner-actions {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        flex-shrink: 0;
+      }
+      .platform-grid {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 0.65rem;
+        margin: 0.9rem 0;
+      }
+      @media (max-width: 600px) {
+        .platform-grid {
+          grid-template-columns: 1fr;
+        }
+      }
+      .platform-card {
+        background: var(--bg-surface);
+        border: 1px solid var(--border-subtle);
+        border-radius: var(--radius-sm);
+        padding: 0.75rem;
+        display: flex;
+        flex-direction: column;
+        gap: 0.25rem;
+      }
+      .platform-card strong {
+        font-size: 0.84rem;
+        color: #fff;
+      }
+      .platform-card span {
+        font-size: 0.72rem;
+        font-family: var(--font-mono);
+        color: var(--text-muted);
+      }
+      body.is-demo-mode .play-fab,
+      body.is-demo-mode .dock-play {
+        opacity: 0.65;
+      }
+
       /* Responsive Breakpoints - Optimized for compact phone screens */
       @media (max-width: 900px) {
         .app-shell {
@@ -2623,6 +2723,40 @@
                   </svg>
                   Signal Path
                 </button>
+              </div>
+
+              <!-- Browser Demo Mode Banner (shown when no local port/token bridge is active) -->
+              <div class="demo-banner" id="demoBanner" style="display: none">
+                <div class="demo-banner-main">
+                  <div class="demo-banner-icon">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                      <polyline points="7 10 12 15 17 10" />
+                      <line x1="12" y1="15" x2="12" y2="3" />
+                    </svg>
+                  </div>
+                  <div>
+                    <div class="demo-banner-title">
+                      <span>Browser Demo Mode</span>
+                      <span class="demo-tag">Playback Disabled</span>
+                    </div>
+                    <div class="demo-banner-desc">
+                      Browse the full release catalog, configure Radio Tuner filters, and sign in with GitHub here. Audio streams 100% locally via BitTorrent in the open-source desktop app.
+                    </div>
+                  </div>
+                </div>
+                <div class="demo-banner-actions">
+                  <button type="button" class="btn btn-sm" id="demoInfoBtn">How it works</button>
+                  <a
+                    id="demoBannerDownloadBtn"
+                    href="https://github.com/sliterok/music-streaming/releases/latest"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="btn btn-sm btn-primary"
+                  >
+                    Download Desktop App
+                  </a>
+                </div>
               </div>
 
               <!-- Hero Player Card -->
@@ -3456,28 +3590,30 @@
           "
         >
           <div class="oauth-box">
-            <strong style="color: #fff">1. Backend Native P2P Engine</strong>
+            <strong style="color: #fff">1. Local Desktop P2P Engine (Zero Server Traffic)</strong>
             <p style="margin: 0.35rem 0 0 0">
-              The server runs WebTorrent on Node.js with native TCP, uTP, and
-              DHT support—connecting directly to public trackers and desktop
-              BitTorrent seeders without browser WebRTC limits.
+              The desktop shell runs a local HTTP/BitTorrent streamer on
+              <code>127.0.0.1</code> secured with a per-launch random token—connecting
+              directly to TCP, uTP, and DHT peers on your machine with zero torrent
+              traffic on the web server.
             </p>
           </div>
           <div class="oauth-box">
             <strong style="color: #fff"
-              >2. In-Memory Streaming & Prefetching</strong
+              >2. In-Memory Streaming &amp; Prefetching</strong
             >
             <p style="margin: 0.35rem 0 0 0">
               Audio tracks stream sequentially over HTTP Range requests with
-              memory caching. The engine prefetches the next track in the
-              background for seamless transitions.
+              memory caching. The local engine prefetches the next track in the
+              background and exits cleanly when the window closes.
             </p>
           </div>
           <div class="oauth-box" style="margin-bottom: 0">
-            <strong style="color: #fff">3. Multi-Device Sync</strong>
+            <strong style="color: #fff">3. Cloud Catalog &amp; GitHub Sync</strong>
             <p style="margin: 0.35rem 0 0 0">
-              Listening history, liked songs, liked releases, and Radio Tuner
-              queries persist in SQLite and synchronize across your devices.
+              The web UI, release catalog, Radio Tuner filters, liked tracks, and
+              listening history live on the server and update instantly without
+              requiring a desktop update.
             </p>
           </div>
         </div>
@@ -3489,6 +3625,66 @@
           >
             Done
           </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Desktop Download Modal (shown when playback is triggered in Browser Demo Mode) -->
+    <div class="modal-backdrop" id="desktopPromptModal">
+      <div class="modal-card" style="max-width: 480px">
+        <div class="modal-header">
+          <h3 class="modal-title">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="7 10 12 15 17 10" />
+              <line x1="12" y1="15" x2="12" y2="3" />
+            </svg>
+            Get Torrent Radio Desktop
+          </h3>
+          <button
+            type="button"
+            class="btn btn-icon-sm btn-ghost"
+            id="closeDesktopPromptBtn"
+          >
+            ✕
+          </button>
+        </div>
+        <div style="font-size: 0.86rem; color: var(--text-secondary); line-height: 1.55">
+          <p style="margin: 0 0 0.75rem 0">
+            You are viewing <strong style="color: #fff">Browser Demo Mode</strong>.
+            Catalog browsing, Radio Tuner rules, and GitHub account sync work right here in your browser, while P2P BitTorrent audio playback runs locally on your machine via the desktop app.
+          </p>
+          <div class="platform-grid">
+            <div class="platform-card">
+              <strong>Windows</strong>
+              <span>setup.exe · portable.zip</span>
+            </div>
+            <div class="platform-card">
+              <strong>Linux</strong>
+              <span>AppImage · .deb · .rpm</span>
+            </div>
+            <div class="platform-card">
+              <strong>macOS</strong>
+              <span>.dmg (arm64 &amp; x64)</span>
+            </div>
+          </div>
+          <p style="margin: 0.5rem 0 0 0; font-size: 0.78rem; color: var(--text-muted)">
+            100% open-source · CI-built binaries · No background daemon or tray agent.
+          </p>
+        </div>
+        <div style="display: flex; justify-content: flex-end; gap: 0.55rem; margin-top: 1.2rem">
+          <button type="button" class="btn btn-sm" id="dismissDesktopPromptBtn">
+            Continue Browsing Demo
+          </button>
+          <a
+            id="modalDownloadDesktopLink"
+            href="https://github.com/sliterok/music-streaming/releases/latest"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="btn btn-sm btn-primary"
+          >
+            Download Latest Release
+          </a>
         </div>
       </div>
     </div>
@@ -3543,6 +3739,18 @@
       // ==================== STATE ====================
       const state = {
         activeTab: "tabPlayer",
+        demoMode: true,
+        releaseDownloadUrl: "https://github.com/sliterok/music-streaming/releases/latest",
+        localBridge: {
+          connected: false,
+          port: null,
+          token: null,
+          baseUrl: null,
+        },
+        recentCandidateIds: [],
+        currentHistoryId: null,
+        skipNextHistoryRecord: false,
+        activeFilter: null,
         currentTrack: null,
         currentSlotId: null,
         currentTrackSeed: null,
@@ -3667,6 +3875,14 @@
       const confirmCancelBtn = document.getElementById("confirmCancelBtn");
       const confirmOkBtn = document.getElementById("confirmOkBtn");
 
+      const demoBanner = document.getElementById("demoBanner");
+      const demoInfoBtn = document.getElementById("demoInfoBtn");
+      const demoBannerDownloadBtn = document.getElementById("demoBannerDownloadBtn");
+      const desktopPromptModal = document.getElementById("desktopPromptModal");
+      const closeDesktopPromptBtn = document.getElementById("closeDesktopPromptBtn");
+      const dismissDesktopPromptBtn = document.getElementById("dismissDesktopPromptBtn");
+      const modalDownloadDesktopLink = document.getElementById("modalDownloadDesktopLink");
+
       // Current Release Drawer
       const copyCurrentMagnetBtn = document.getElementById(
         "copyCurrentMagnetBtn",
@@ -3769,6 +3985,228 @@
           headers["x-device-id"] = myDeviceId;
         }
         return fetch(url, { ...options, headers });
+      }
+
+      function localFetch(path, options = {}) {
+        if (!state.localBridge.connected || !state.localBridge.baseUrl) {
+          return Promise.reject(new Error("Local P2P bridge not connected"));
+        }
+        const headers = Object.assign({}, options.headers || {});
+        headers["X-Local-Token"] = state.localBridge.token;
+        return fetch(`${state.localBridge.baseUrl}${path}`, {
+          ...options,
+          headers,
+        });
+      }
+
+      function openDesktopDownloadPrompt() {
+        if (desktopPromptModal) {
+          desktopPromptModal.classList.add("open");
+        }
+      }
+
+      function requireDesktopPlayback() {
+        if (state.localBridge.connected && !state.demoMode) {
+          return true;
+        }
+        openDesktopDownloadPrompt();
+        return false;
+      }
+
+      function applyDemoModeUI() {
+        const isDemo = Boolean(state.demoMode || !state.localBridge.connected);
+        document.body.classList.toggle("is-demo-mode", isDemo);
+        if (demoBanner) {
+          demoBanner.style.display = isDemo ? "flex" : "none";
+        }
+        if (demoBannerDownloadBtn) {
+          demoBannerDownloadBtn.href = state.releaseDownloadUrl;
+        }
+        if (modalDownloadDesktopLink) {
+          modalDownloadDesktopLink.href = state.releaseDownloadUrl;
+        }
+        if (isDemo) {
+          setSwarmDot("buffering");
+          if (sidebarPrefetchShort) sidebarPrefetchShort.textContent = "Demo";
+          if (prefetchBadge) {
+            prefetchBadge.textContent = "Desktop App Required";
+            prefetchBadge.style.color = "var(--pin)";
+          }
+          if (playingStateLabel) {
+            playingStateLabel.textContent = "Browser Demo Mode · Playback Disabled";
+          }
+        }
+      }
+
+      async function initLocalBridge() {
+        try {
+          const cfgRes = await fetch("/api/config");
+          if (cfgRes.ok) {
+            const cfg = await cfgRes.json();
+            if (cfg.releaseDownloadUrl) {
+              state.releaseDownloadUrl = cfg.releaseDownloadUrl;
+            }
+          }
+        } catch {}
+
+        const urlParams = new URLSearchParams(window.location.search);
+        const urlPort = urlParams.get("port");
+        const urlToken = urlParams.get("token");
+
+        if (urlPort && urlToken) {
+          sessionStorage.setItem("radio_local_port", urlPort);
+          sessionStorage.setItem("radio_local_token", urlToken);
+          urlParams.delete("port");
+          urlParams.delete("token");
+          const remaining = urlParams.toString();
+          const cleanUrl = remaining
+            ? `${window.location.pathname}?${remaining}`
+            : window.location.pathname;
+          window.history.replaceState({}, document.title, cleanUrl);
+        }
+
+        const rawPort = urlPort || sessionStorage.getItem("radio_local_port");
+        const token = urlToken || sessionStorage.getItem("radio_local_token");
+        const portNum = rawPort ? parseInt(rawPort, 10) : 0;
+
+        if (portNum > 0 && portNum <= 65535 && token) {
+          const baseUrl = `http://127.0.0.1:${portNum}`;
+          try {
+            const healthRes = await fetch(`${baseUrl}/health`, {
+              headers: { "X-Local-Token": token },
+            });
+            if (healthRes.ok) {
+              state.localBridge = {
+                connected: true,
+                port: portNum,
+                token,
+                baseUrl,
+              };
+              state.demoMode = false;
+              applyDemoModeUI();
+              return true;
+            }
+          } catch (err) {
+            console.warn("Local P2P bridge unreachable, falling back to Demo Mode:", err.message);
+          }
+        }
+
+        state.localBridge = {
+          connected: false,
+          port: null,
+          token: null,
+          baseUrl: null,
+        };
+        state.demoMode = true;
+        applyDemoModeUI();
+        return false;
+      }
+
+      let isFeedingCandidates = false;
+      async function feedLocalCandidates({ replace = false } = {}) {
+        if (!state.localBridge.connected || isFeedingCandidates) return;
+        isFeedingCandidates = true;
+        try {
+          if (replace) {
+            state.recentCandidateIds = [];
+          }
+          const pickRes = await apiFetch("/api/catalog/pick", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              limit: 10,
+              excludeIds: state.recentCandidateIds.slice(-35),
+            }),
+          });
+          if (!pickRes.ok) return;
+          const pickData = await pickRes.json();
+          if (pickData.currentFilter) {
+            state.activeFilter = pickData.currentFilter;
+          }
+          const releases = pickData.releases || [];
+          for (const rel of releases) {
+            if (rel.id && !state.recentCandidateIds.includes(rel.id)) {
+              state.recentCandidateIds.push(rel.id);
+            }
+          }
+          if (state.recentCandidateIds.length > 80) {
+            state.recentCandidateIds = state.recentCandidateIds.slice(-50);
+          }
+          if (releases.length > 0 || replace) {
+            await localFetch("/candidates", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                releases,
+                replace,
+                shuffleMode: state.shuffleMode,
+                loopMode: state.loopMode,
+              }),
+            });
+          }
+        } catch (err) {
+          console.warn("Candidate feed error:", err.message);
+        } finally {
+          isFeedingCandidates = false;
+        }
+      }
+
+      let isSyncingEvents = false;
+      async function processLocalEngineEvents(events) {
+        if (!events || isSyncingEvents) return;
+        const deadIds = Array.isArray(events.deadReleaseIds) ? events.deadReleaseIds : [];
+        const discovered = Array.isArray(events.discoveredFiles) ? events.discoveredFiles : [];
+        if (deadIds.length === 0 && discovered.length === 0) return;
+
+        isSyncingEvents = true;
+        try {
+          for (const deadId of deadIds) {
+            await apiFetch(`/api/releases/${deadId}/status`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ status: "dead" }),
+            }).catch(() => {});
+          }
+          for (const item of discovered) {
+            if (item.torrentId && Array.isArray(item.files) && item.files.length > 0) {
+              await apiFetch(`/api/releases/${item.torrentId}/files`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ files: item.files }),
+              }).catch(() => {});
+            }
+          }
+          await localFetch("/ack", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              deadReleaseIds: deadIds,
+              discoveredTorrentIds: discovered.map((d) => d.torrentId),
+            }),
+          }).catch(() => {});
+          if (deadIds.length > 0) {
+            loadReleaseCounts();
+          }
+        } finally {
+          isSyncingEvents = false;
+        }
+      }
+
+      function isReleaseFavInCache(torrentId) {
+        if (!torrentId) return false;
+        return cachedFavorites.some(
+          (f) => f.type === "release" && Number(f.torrent_id) === Number(torrentId),
+        );
+      }
+
+      function isTrackFavInCache(title, filename) {
+        if (!filename) return false;
+        return cachedFavorites.some(
+          (f) =>
+            f.type === "track" &&
+            f.filename === filename &&
+            (!title || f.title === title || f.release_title === title),
+        );
       }
 
       function computeHueFromString(str) {
@@ -3977,6 +4415,13 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ shuffleMode: state.shuffleMode }),
         }).catch(() => {});
+        if (state.localBridge.connected) {
+          localFetch("/modes", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ shuffleMode: state.shuffleMode }),
+          }).catch(() => {});
+        }
       }
 
       function cycleLoopMode() {
@@ -3997,6 +4442,13 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ loopMode: state.loopMode }),
         }).catch(() => {});
+        if (state.localBridge.connected) {
+          localFetch("/modes", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ loopMode: state.loopMode }),
+          }).catch(() => {});
+        }
       }
 
       // ==================== NAVIGATION ====================
@@ -4211,6 +4663,7 @@
 
       // Mini dock seek bar
       miniProgressTrack.addEventListener("click", (e) => {
+        if (!requireDesktopPlayback()) return;
         const dur = audio.duration;
         if (!dur || !isFinite(dur)) return;
         const rect = miniProgressTrack.getBoundingClientRect();
@@ -4322,6 +4775,10 @@
       });
 
       waveformBarsWrap.addEventListener("click", (e) => {
+        if (state.demoMode || !state.localBridge.connected) {
+          openDesktopDownloadPrompt();
+          return;
+        }
         if (hasMovedSignificantly) return;
         const dur = audio.duration;
         if (!dur || !isFinite(dur)) return;
@@ -4644,22 +5101,31 @@
           Boolean(data.isTrackFavorite),
         );
 
-        prefetchBadge.textContent = data.nextTrackReady
-          ? "Next Track Ready"
-          : "Prefetching Next...";
-        prefetchBadge.style.color = data.nextTrackReady
-          ? "var(--accent)"
-          : "var(--text-muted)";
-        sidebarPrefetchShort.textContent = data.nextTrackReady
-          ? "Ready"
-          : "Syncing";
-
-        if (peersVal > 0) {
-          setSwarmDot("live");
-          swarmStatusText.textContent = `${peersVal} BitTorrent peers (TCP/uTP)`;
-        } else {
+        if (state.demoMode || !state.localBridge.connected) {
+          prefetchBadge.textContent = "Desktop App Required";
+          prefetchBadge.style.color = "var(--pin)";
+          sidebarPrefetchShort.textContent = "Demo";
           setSwarmDot("buffering");
-          swarmStatusText.textContent = "Connecting to BitTorrent swarm...";
+          swarmStatusText.textContent = "Browser Demo Mode";
+          playingStateLabel.textContent = "Browser Demo Mode · Playback Disabled";
+        } else {
+          prefetchBadge.textContent = data.nextTrackReady
+            ? "Next Track Ready"
+            : "Prefetching Next...";
+          prefetchBadge.style.color = data.nextTrackReady
+            ? "var(--accent)"
+            : "var(--text-muted)";
+          sidebarPrefetchShort.textContent = data.nextTrackReady
+            ? "Ready"
+            : "Syncing";
+
+          if (peersVal > 0) {
+            setSwarmDot("live");
+            swarmStatusText.textContent = `${peersVal} BitTorrent peers (TCP/uTP)`;
+          } else {
+            setSwarmDot("buffering");
+            swarmStatusText.textContent = "Connecting to BitTorrent swarm...";
+          }
         }
 
         // Active filter chip
@@ -4738,7 +5204,11 @@
         }
 
         // Slot / track change
-        if (data.slotId && data.slotId !== state.currentSlotId) {
+        if (
+          state.localBridge.connected &&
+          data.slotId &&
+          data.slotId !== state.currentSlotId
+        ) {
           state.currentSlotId = data.slotId;
           state.currentTrackSeed = data.filename || data.title;
           state.zoomWindow = null;
@@ -4752,12 +5222,37 @@
           renderWaveformBars();
           updateMediaSessionMetadata(data);
 
+          // Record played track into VDS history unless navigating backwards in history
+          if (state.skipNextHistoryRecord) {
+            state.skipNextHistoryRecord = false;
+          } else if (data.dbId && data.filename) {
+            apiFetch("/api/user/history", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                torrent_id: data.dbId,
+                title: data.title,
+                filename: data.filename,
+                genre: data.genre,
+                year_start: data.year_start,
+                year_end: data.year_end,
+              }),
+            })
+              .then((r) => (r.ok ? r.json() : null))
+              .then((h) => {
+                if (h?.historyId) state.currentHistoryId = h.historyId;
+                loadHistory(true);
+              })
+              .catch(() => {});
+          }
+
           // Only resume playback if THIS device was the active playing device
           const wasPlaying =
             state.isPlaying &&
             (!data.activeDeviceId || data.activeDeviceId === myDeviceId);
           isChangingTrack = true;
-          audio.src = `/api/stream?slotId=${data.slotId}&t=${Date.now()}`;
+          const streamToken = encodeURIComponent(state.localBridge.token);
+          audio.src = `${state.localBridge.baseUrl}/stream?slotId=${data.slotId}&token=${streamToken}&t=${Date.now()}`;
 
           // Restore synced position on track load if provided
           const targetPos =
@@ -4800,28 +5295,68 @@
             isChangingTrack = false;
           }
         } else {
+          if (data.title || data.filename) {
+            document.documentElement.style.setProperty(
+              "--ambient-hue",
+              computeHueFromString(data.title || data.filename),
+            );
+          }
           updateMediaSessionMetadata(data);
         }
       }
 
       async function pollStatus() {
         try {
-          const res = await apiFetch("/api/status");
-          if (res.ok) syncStatus(await res.json());
+          if (!state.localBridge.connected || state.demoMode) {
+            const res = await apiFetch("/api/status");
+            if (res.ok) {
+              const demoData = await res.json();
+              if (demoData.currentFilter) {
+                state.activeFilter = demoData.currentFilter;
+              }
+              syncStatus(demoData);
+            }
+            return;
+          }
+
+          const res = await localFetch("/status");
+          if (!res.ok) return;
+          const localData = await res.json();
+
+          if (localData.events) {
+            processLocalEngineEvents(localData.events);
+          }
+          if ((localData.candidateCount ?? 0) < 4) {
+            feedLocalCandidates({ replace: false });
+          }
+
+          const streamToken = encodeURIComponent(state.localBridge.token);
+          const coverUrl =
+            localData.slotId
+              ? `${state.localBridge.baseUrl}/cover?torrentId=${localData.dbId || 0}&slotId=${localData.slotId}&f=${encodeURIComponent(localData.trackDir || "")}&token=${streamToken}`
+              : null;
+
+          syncStatus({
+            ...localData,
+            currentFilter: state.activeFilter || localData.currentFilter,
+            isReleaseFavorite: isReleaseFavInCache(localData.dbId),
+            isTrackFavorite: isTrackFavInCache(localData.title, localData.filename),
+            coverUrl,
+          });
         } catch (err) {
           console.warn("Poll status error", err);
         }
       }
 
-      // Smart polling (active tab only, 6s interval)
+      // Smart polling (active tab + local bridge connected only, 4s interval)
       let pollIntervalTimer = null;
-      const POLL_INTERVAL_ACTIVE_MS = 6000;
+      const POLL_INTERVAL_ACTIVE_MS = 4000;
 
       function startStatusPolling() {
         stopStatusPolling();
-        if (!document.hidden) {
+        if (!document.hidden && state.localBridge.connected && !state.demoMode) {
           pollIntervalTimer = setInterval(() => {
-            if (!document.hidden) {
+            if (!document.hidden && state.localBridge.connected) {
               pollStatus();
             }
           }, POLL_INTERVAL_ACTIVE_MS);
@@ -4848,12 +5383,16 @@
         }
       });
 
-      startStatusPolling();
-
       // ==================== TRANSPORT ACTIONS ====================
       function togglePlay(forcePlay = null) {
+        if (!requireDesktopPlayback()) return;
         if (!audio.src || audio.src === window.location.href) {
-          audio.src = `/api/stream?t=${Date.now()}`;
+          if (!state.currentSlotId) {
+            feedLocalCandidates({ replace: false }).then(() => pollStatus());
+            return;
+          }
+          const streamToken = encodeURIComponent(state.localBridge.token);
+          audio.src = `${state.localBridge.baseUrl}/stream?slotId=${state.currentSlotId}&token=${streamToken}&t=${Date.now()}`;
         }
         const shouldPlay = forcePlay !== null ? forcePlay : audio.paused;
         if (shouldPlay) {
@@ -4883,21 +5422,34 @@
       dockPlayBtn.addEventListener("click", () => togglePlay());
 
       async function skipTrack(ban = false) {
+        if (!ban && !requireDesktopPlayback()) return;
         try {
+          if (ban && state.currentTrack?.dbId) {
+            await apiFetch(`/api/releases/${state.currentTrack.dbId}/status`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ status: "banned" }),
+            });
+            showToast("Release banned from rotation", "success");
+            loadReleaseCounts();
+            if (!state.localBridge.connected || state.demoMode) {
+              await pollStatus();
+              return;
+            }
+          }
+
           playingStateLabel.textContent = ban
             ? "Banning & Skipping..."
             : "Loading Next...";
           setSwarmDot("buffering");
-          const res = await apiFetch(ban ? "/api/ban" : "/api/skip", {
-            method: "POST",
-          });
-          const data = await res.json();
-          syncStatus(data);
-          if (ban) {
-            showToast("Release banned from rotation", "success");
-            loadReleaseCounts();
+
+          await feedLocalCandidates({ replace: false });
+          const res = await localFetch("/skip", { method: "POST" });
+          if (!res.ok) {
+            const errBody = await res.json().catch(() => ({}));
+            throw new Error(errBody.error || "Failed to skip");
           }
-          loadHistory();
+          await pollStatus();
         } catch (err) {
           console.error("Skip error", err);
           showToast("Failed to switch track", "error");
@@ -4918,17 +5470,68 @@
       });
 
       async function playPrevious() {
+        if (!requireDesktopPlayback()) return;
         try {
-          const res = await apiFetch("/api/prev", { method: "POST" });
+          if (
+            state.shuffleMode === "sequential" &&
+            state.currentTrack?.dbId &&
+            state.currentTrack?.filename
+          ) {
+            const filesRes = await localFetch("/current/files");
+            if (filesRes.ok) {
+              const fData = await filesRes.json();
+              const files = fData.files || [];
+              const idx = files.findIndex(
+                (f) => f.name === state.currentTrack.filename,
+              );
+              if (idx > 0) {
+                await playSpecificTrack(
+                  state.currentTrack.dbId,
+                  files[idx - 1].name,
+                );
+                return;
+              }
+            }
+          }
+
+          const qs = state.currentHistoryId
+            ? `?currentHistoryId=${encodeURIComponent(state.currentHistoryId)}`
+            : "";
+          const res = await apiFetch(`/api/user/history/prev${qs}`);
           if (!res.ok) {
             const errData = await res.json().catch(() => ({}));
             showToast(errData.error || "No previous track available", "error");
             return;
           }
-          syncStatus(await res.json());
-          loadHistory();
+          const prevData = await res.json();
+          if (!prevData?.release?.magnet) {
+            showToast("No previous track available", "error");
+            return;
+          }
+
+          state.currentHistoryId = prevData.historyId;
+          state.skipNextHistoryRecord = true;
+          state.isPlaying = true;
+          setPlayVisualState(true);
+          playingStateLabel.textContent = "Loading previous track...";
+          setSwarmDot("buffering");
+
+          const playRes = await localFetch("/play", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              release: prevData.release,
+              filename: prevData.filename,
+            }),
+          });
+          if (!playRes.ok) {
+            state.skipNextHistoryRecord = false;
+            throw new Error("Failed to load previous track");
+          }
+          await pollStatus();
         } catch (err) {
           console.error("Prev track error", err);
+          showToast("Failed to load previous track", "error");
         }
       }
 
@@ -5061,23 +5664,32 @@
       });
 
       async function playSpecificTrack(torrentId, filename = null) {
+        if (!requireDesktopPlayback()) return;
         try {
           state.isPlaying = true;
           setPlayVisualState(true);
           playingStateLabel.textContent = "Loading selected track...";
           setSwarmDot("buffering");
 
-          const res = await apiFetch("/api/play", {
+          const relRes = await apiFetch(`/api/releases/${torrentId}`);
+          if (!relRes.ok) {
+            throw new Error("Release not found in catalog");
+          }
+          const release = await relRes.json();
+
+          const res = await localFetch("/play", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
-              torrentId,
+              release,
               filename,
-              deviceId: myDeviceId,
             }),
           });
-          syncStatus(await res.json());
-          loadHistory();
+          if (!res.ok) {
+            const errBody = await res.json().catch(() => ({}));
+            throw new Error(errBody.error || "Failed to load track");
+          }
+          await pollStatus();
         } catch (err) {
           console.error("Play specific track error", err);
           showToast("Failed to load selected track", "error");
@@ -5254,8 +5866,37 @@
         }
         isDrawerFetching = true;
         try {
-          const res = await apiFetch("/api/current/files");
-          const data = await res.json();
+          let data = null;
+          if (state.localBridge.connected && !state.demoMode) {
+            const res = await localFetch("/current/files");
+            data = await res.json();
+            if (data && Array.isArray(data.files)) {
+              data.files = data.files.map((f) => ({
+                ...f,
+                isFavorite: isTrackFavInCache(data.title, f.name),
+              }));
+            }
+          } else if (state.currentTrack?.dbId) {
+            const res = await apiFetch(`/api/releases/${state.currentTrack.dbId}/files`);
+            const vdsData = await res.json();
+            if (!vdsData.cached || !vdsData.files || vdsData.files.length === 0) {
+              state.drawerTorrentId = state.currentTrack.dbId;
+              currentTracksList.innerHTML = `
+                <div class="empty-state">
+                  Live BitTorrent tracklist inspection &amp; audio streaming run locally in the
+                  <a href="${escapeHtml(state.releaseDownloadUrl)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent);font-weight:600;">Torrent Radio Desktop App</a>.
+                </div>
+              `;
+              return;
+            }
+            data = {
+              ...vdsData,
+              files: vdsData.files.map((f) => ({
+                ...f,
+                isFavorite: isTrackFavInCache(vdsData.title, f.name),
+              })),
+            };
+          }
           if (!data || !data.files) return;
 
           // If torrent hasn't changed and we already have track rows rendered, don't wipe!
@@ -5860,9 +6501,37 @@
             '<div class="empty-state" style="padding:1rem;">Loading tracklist...</div>';
 
           try {
-            const res = await fetch(`/api/releases/${r.id}/files`);
-            const data = await res.json();
-            const files = data.files || [];
+            const res = await apiFetch(`/api/releases/${r.id}/files`);
+            let data = await res.json();
+            let files = data.files || [];
+
+            if ((!data.cached || files.length === 0) && state.localBridge.connected && !state.demoMode) {
+              const localRes = await localFetch("/inspect", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ release: r }),
+              });
+              if (localRes.ok) {
+                data = await localRes.json();
+                files = data.files || [];
+                if (files.length > 0) {
+                  apiFetch(`/api/releases/${r.id}/files`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ files }),
+                  }).catch(() => {});
+                }
+              }
+            } else if (!data.cached && files.length === 0 && (state.demoMode || !state.localBridge.connected)) {
+              tracksContainer.innerHTML = `
+                <div class="empty-state" style="padding:1rem;">
+                  Tracklist not yet cached in catalog —
+                  <a href="${escapeHtml(state.releaseDownloadUrl)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent);font-weight:600;">get the Desktop App</a>
+                  to inspect live BitTorrent swarm metadata or open the magnet link above.
+                </div>
+              `;
+              return;
+            }
 
             if (files.length === 0) {
               tracksContainer.innerHTML =
@@ -6254,7 +6923,22 @@
               yearTo: state.constructor.yearTo,
             }),
           });
-          syncStatus(await res.json());
+          if (!res.ok) {
+            const errBody = await res.json().catch(() => ({}));
+            throw new Error(errBody.error || "Failed to apply filter");
+          }
+          const filterRes = await res.json();
+          if (filterRes.currentFilter) {
+            state.activeFilter = filterRes.currentFilter;
+          }
+
+          if (state.localBridge.connected && !state.demoMode) {
+            await feedLocalCandidates({ replace: true });
+            await localFetch("/skip", { method: "POST" }).catch(() => {});
+            await pollStatus();
+          } else {
+            await pollStatus();
+          }
           showToast("Radio station filter applied", "success");
           switchTab("tabPlayer");
         } catch (e) {
@@ -6266,9 +6950,33 @@
       });
 
       // ==================== AUTH & MODALS ====================
-      [privacyInfoBtn, sidebarSignalBtn, mobileSignalBtn].forEach((el) => {
-        el.addEventListener("click", () => privacyModal.classList.add("open"));
+      privacyInfoBtn.addEventListener("click", () => privacyModal.classList.add("open"));
+      [sidebarSignalBtn, mobileSignalBtn].forEach((el) => {
+        el.addEventListener("click", () => {
+          if (state.demoMode || !state.localBridge.connected) {
+            openDesktopDownloadPrompt();
+          } else {
+            privacyModal.classList.add("open");
+          }
+        });
       });
+      if (demoInfoBtn) {
+        demoInfoBtn.addEventListener("click", openDesktopDownloadPrompt);
+      }
+      [closeDesktopPromptBtn, dismissDesktopPromptBtn].forEach((el) => {
+        if (el) {
+          el.addEventListener("click", () =>
+            desktopPromptModal.classList.remove("open"),
+          );
+        }
+      });
+      if (desktopPromptModal) {
+        desktopPromptModal.addEventListener("click", (e) => {
+          if (e.target === desktopPromptModal) {
+            desktopPromptModal.classList.remove("open");
+          }
+        });
+      }
       [closePrivacyModalBtn, closePrivacyModalOkBtn].forEach((el) => {
         el.addEventListener("click", () =>
           privacyModal.classList.remove("open"),
@@ -6500,48 +7208,66 @@
 
       function checkUrlAuthParams() {
         const urlParams = new URLSearchParams(window.location.search);
+        let changed = false;
         if (urlParams.get("login_success")) {
-          window.history.replaceState(
-            {},
-            document.title,
-            window.location.pathname,
-          );
+          urlParams.delete("login_success");
+          urlParams.delete("user_id");
+          changed = true;
           showToast("Signed in with GitHub — sync active", "success");
         } else if (urlParams.get("auth_error")) {
           const err = urlParams.get("auth_error");
-          window.history.replaceState(
-            {},
-            document.title,
-            window.location.pathname,
-          );
+          urlParams.delete("auth_error");
+          changed = true;
           showToast(`GitHub sign-in error: ${err}`, "error");
         } else if (urlParams.get("auth_modal") === "setup") {
+          urlParams.delete("auth_modal");
+          changed = true;
+          openAuthModal();
+        }
+        if (changed) {
+          const rem = urlParams.toString();
           window.history.replaceState(
             {},
             document.title,
-            window.location.pathname,
+            rem ? `${window.location.pathname}?${rem}` : window.location.pathname,
           );
-          openAuthModal();
         }
       }
 
       // ==================== INIT ====================
       async function initApp() {
         try {
-          updateVolumeUI(0.9);
+          updateVolumeUI(0.9, false);
           setupMediaSession();
+          await initLocalBridge();
           checkUrlAuthParams();
           await fetchCurrentUser();
-          loadFavorites();
+          await loadFavorites();
           loadHistory();
 
-          const res = await fetch("/api/filters");
+          const res = await apiFetch("/api/filters");
           const data = await res.json();
           state.availableGenres = data.genres || [];
           state.availableYears = data.years || [];
+          if (data.currentFilter) {
+            state.activeFilter = data.currentFilter;
+          }
 
           const userRes = await apiFetch("/api/user/settings");
           const userSettings = await userRes.json();
+          if (userSettings) {
+            if (userSettings.shuffle_mode) {
+              state.shuffleMode = userSettings.shuffle_mode;
+              updateShuffleUI();
+            }
+            if (userSettings.loop_mode) {
+              state.loopMode = userSettings.loop_mode;
+              updateLoopUI();
+            }
+            if (userSettings.volume !== undefined && userSettings.volume !== null) {
+              updateVolumeUI(userSettings.volume, false);
+            }
+          }
           if (userSettings?.filter_json) {
             try {
               let parsed =
@@ -6549,12 +7275,14 @@
                   ? JSON.parse(userSettings.filter_json)
                   : userSettings.filter_json;
               if (parsed) {
+                const yearFrom = parsed.yearFrom || parsed.genreConstructor?.yearFrom || null;
+                const yearTo = parsed.yearTo || parsed.genreConstructor?.yearTo || null;
                 if (parsed.genreConstructor) parsed = parsed.genreConstructor;
                 state.constructor = {
                   conjunction: parsed.conjunction || "AND",
                   groups: Array.isArray(parsed.groups) ? parsed.groups : [],
-                  yearFrom: parsed.yearFrom || null,
-                  yearTo: parsed.yearTo || null,
+                  yearFrom,
+                  yearTo,
                 };
                 if (constructorConjunction)
                   constructorConjunction.value = state.constructor.conjunction;
@@ -6570,6 +7298,11 @@
 
           renderConstructor();
           loadReleaseCounts();
+
+          if (state.localBridge.connected && !state.demoMode) {
+            await feedLocalCandidates({ replace: false });
+            startStatusPolling();
+          }
           await pollStatus();
           renderWaveformBars();
         } catch (e) {

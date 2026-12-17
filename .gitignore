@@ -5,3 +5,10 @@ in-browser/*.json
 radio.db*
 .env
 data
+.cottontail-tmp/
+.hutch/
+build/
+dist/
+artifacts/
+releases/
+*.tsbuildinfo

@@ -1,7 +1,24 @@
-import Database from 'better-sqlite3';
 import { normalizeGenreList } from './genres.js';
 
-const db = new Database('radio.db');
+const isBun = typeof Bun !== 'undefined';
+let db;
+
+if (isBun) {
+  const { Database: BunDatabase } = await import('bun:sqlite');
+  db = new BunDatabase(process.env.RADIO_DB_PATH || 'radio.db');
+  db.pragma = (expr) => {
+    const trimmed = String(expr).trim();
+    if (trimmed.includes('=')) {
+      db.exec(`PRAGMA ${trimmed}`);
+      return undefined;
+    }
+    return db.prepare(`PRAGMA ${trimmed}`).all();
+  };
+} else {
+  const { default: BetterSqlite3 } = await import('better-sqlite3');
+  db = new BetterSqlite3(process.env.RADIO_DB_PATH || 'radio.db');
+}
+
 db.pragma('journal_mode = WAL');
 
 db.exec(`
@@ -405,6 +422,58 @@ export const statements = {
       return stmt.get(queryParams);
     }
   },
+  pickRandomActiveBatch(params = {}) {
+    const normalized = normalizeFilterParams(params);
+    const rawLimit = parseInt(params.limit, 10);
+    const limit = Number.isInteger(rawLimit) ? Math.max(1, Math.min(25, rawLimit)) : 8;
+
+    const excludeSet = new Set();
+    if (normalized.excludeId1) excludeSet.add(parseInt(normalized.excludeId1, 10));
+    if (normalized.excludeId2) excludeSet.add(parseInt(normalized.excludeId2, 10));
+    if (Array.isArray(params.excludeIds)) {
+      for (const id of params.excludeIds) {
+        const num = parseInt(id, 10);
+        if (Number.isInteger(num) && num > 0) excludeSet.add(num);
+      }
+    }
+    const excludeList = Array.from(excludeSet).slice(0, 50);
+
+    const genreClause = buildGenreSQLClause(normalized.genreQuery);
+    const excludeClause = excludeList.length > 0
+      ? `AND id NOT IN (${excludeList.map((_, idx) => `@ex_${idx}`).join(', ')})`
+      : '';
+
+    const sql = `
+      SELECT id, title, magnet, genre, year, year_start, year_end, file_list, last_played
+      FROM torrents
+      WHERE status = 'active'
+        ${excludeClause}
+        ${genreClause}
+        AND (@yearFrom IS NULL OR (year_end IS NOT NULL AND year_end >= @yearFrom))
+        AND (@yearTo IS NULL OR (year_start IS NOT NULL AND year_start <= @yearTo))
+      ORDER BY last_played ASC, RANDOM()
+      LIMIT @limit
+    `;
+
+    const queryParams = {
+      yearFrom: normalized.yearFrom,
+      yearTo: normalized.yearTo,
+      limit
+    };
+
+    excludeList.forEach((val, idx) => {
+      queryParams[`ex_${idx}`] = val;
+    });
+
+    for (let i = 0; i < normalized.genreQuery.groups.length; i++) {
+      const grp = normalized.genreQuery.groups[i];
+      for (let j = 0; j < grp.genres.length; j++) {
+        queryParams[`g_${i}_${j}`] = grp.genres[j];
+      }
+    }
+
+    return db.prepare(sql).all(queryParams);
+  },
   getTorrentById: db.prepare(`
     SELECT * FROM torrents WHERE id = ?
   `),
@@ -493,11 +562,17 @@ export const statements = {
     return db.prepare(`SELECT * FROM play_history WHERE id < ? ORDER BY id DESC LIMIT 1`).get(currentHistoryId);
   },
   getPreviousUserHistory(userId = 1, currentHistoryId = null) {
+    const baseSelect = `
+      SELECT h.*, t.magnet, t.title AS release_title, t.genre AS release_genre,
+             t.year AS release_year, t.year_start AS release_year_start, t.year_end AS release_year_end
+      FROM play_history h
+      LEFT JOIN torrents t ON t.id = h.torrent_id
+    `;
     if (!currentHistoryId) {
-      return db.prepare(`SELECT * FROM play_history WHERE user_id = ? ORDER BY played_at DESC LIMIT 1 OFFSET 1`).get(userId)
-        || db.prepare(`SELECT * FROM play_history WHERE user_id = ? ORDER BY played_at DESC LIMIT 1`).get(userId);
+      return db.prepare(`${baseSelect} WHERE h.user_id = ? ORDER BY h.played_at DESC LIMIT 1 OFFSET 1`).get(userId)
+        || db.prepare(`${baseSelect} WHERE h.user_id = ? ORDER BY h.played_at DESC LIMIT 1`).get(userId);
     }
-    return db.prepare(`SELECT * FROM play_history WHERE user_id = ? AND id < ? ORDER BY id DESC LIMIT 1`).get(userId, currentHistoryId);
+    return db.prepare(`${baseSelect} WHERE h.user_id = ? AND h.id < ? ORDER BY h.id DESC LIMIT 1`).get(userId, currentHistoryId);
   },
 
   // Releases Management & Infinite Scroll

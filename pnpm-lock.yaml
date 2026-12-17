@@ -24,6 +24,11 @@ dependencies:
     specifier: ^3.0.21
     version: 3.0.21
 
+devDependencies:
+  electrobun:
+    specifier: ^2.0.8
+    version: 2.0.8
+
 packages:
 
   /@borewit/text-codec@0.2.3:
@@ -583,6 +588,12 @@ packages:
   /ee-first@1.1.1:
     resolution: {integrity: sha512-WMwm9LhRUo+WUaRN+vRuETqG89IgZphVSNkdFgeb6sS/E4OrDIN7t48CAewSHXc6C8lefD8KKfr5vY61brQlow==}
     dev: false
+
+  /electrobun@2.0.8:
+    resolution: {integrity: sha512-qqagv5beJtyBmw7NptqPed72hOvk74m6YsOJphjYQS68g9I7dcDCkI6LCF6Hky80d54dyF5iK84/0Fo8jDmSTw==}
+    engines: {node: '>=18'}
+    hasBin: true
+    dev: true
 
   /encodeurl@2.0.3:
     resolution: {integrity: sha512-mIteYONiEfc4xWf2F1WXovh1c8npzS00vNeiUPdwFF+QlVJni+gNvpQltLMQhob8rew/bWWc/bGTuUr0EUGt0w==}

@@ -5,13 +5,30 @@
   "main": "index.js",
   "scripts": {
     "import": "node import-magnets.js",
-    "start": "node server.js"
+    "start": "node server.js",
+    "start:vds": "node server.js",
+    "start:local": "bun local-server.js",
+    "desktop:prepare": "electrobun prepare",
+    "desktop:dev": "electrobun dev",
+    "desktop:build": "electrobun build --env=stable",
+    "desktop:package": "node scripts/package-release.mjs"
   },
   "type": "module",
   "keywords": [],
   "author": "",
   "license": "ISC",
   "packageManager": "pnpm@10.18.3",
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "better-sqlite3",
+      "bufferutil",
+      "electrobun",
+      "fs-native-extensions",
+      "node-datachannel",
+      "utf-8-validate",
+      "utp-native"
+    ]
+  },
   "dependencies": {
     "better-sqlite3": "^12.11.1",
     "express": "^5.3.0",
@@ -19,5 +36,8 @@
     "mime-types": "^3.0.2",
     "music-metadata": "^12.7.0",
     "webtorrent": "^3.0.21"
+  },
+  "devDependencies": {
+    "electrobun": "^2.0.8"
   }
 }
