@@ -1,10 +1,12 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
+import { describeStation, emptyStationFilter, stationFilterKey } from "../../shared/station-filter.ts";
 import type { AudioFileEntry } from "../../shared/types.ts";
 import { app } from "../app-controller.ts";
 import { formatSpeed, formatYearRange } from "../lib/format.ts";
 import { fileMatchesName, groupReleaseFiles, type FileGroup } from "../lib/tracks.ts";
 import {
+	activeStation,
 	describeActiveFilter,
 	isGitHubUser,
 	isReleaseFavorite,
@@ -28,6 +30,7 @@ import {
 	LoopIcon,
 	MagnetIcon,
 	NextGlyph,
+	NextReleaseIcon,
 	PlayPauseGlyph,
 	PrevGlyph,
 	ShuffleIcon,
@@ -38,24 +41,113 @@ import { Waveform } from "./Waveform.tsx";
 export function selectPlayLabel(s: AppState): string {
 	if (s.mode === "demo") return "Browser Demo Mode · Playback Disabled";
 	const transfer = s.remote?.transfer;
-	if (s.mode === "slave" && transfer && transfer.kind === "track" && transfer.slotId === s.loadingSlotId) {
+	// Only whole-file downloads (no streaming worker) make playback wait for the transfer.
+	if (s.mode === "slave" && transfer?.mode === "download" && transfer.slotId === s.loadingSlotId) {
 		const pct = transfer.size > 0 ? Math.min(99, Math.floor((transfer.bytes / transfer.size) * 100)) : 0;
 		return `Receiving from desktop · ${pct}%`;
 	}
 	if (s.playLabel) return s.playLabel;
 	if (s.isPlaying) return "Now Playing";
+	if (s.remotePlayer) return `Playing on ${s.remotePlayer}`;
 	return s.status?.hasSlot ? "Paused" : "Ready to stream";
 }
 
+/** The station chip: shows what is playing and switches between saved stations. */
+function StationMenu() {
+	const s = useApp((st) => ({
+		label: describeActiveFilter(st.activeFilter, st.presets),
+		playingKey: stationFilterKey(activeStation(st.activeFilter)),
+		presets: st.presets,
+		applying: st.tunerApplying,
+	}));
+	const [open, setOpen] = useState(false);
+	const ref = useRef<HTMLDivElement>(null);
+	useEffect(() => {
+		if (!open) return;
+		const onPointer = (e: PointerEvent) => {
+			if (!ref.current?.contains(e.target as Node)) setOpen(false);
+		};
+		const onKey = (e: KeyboardEvent) => {
+			if (e.key === "Escape") setOpen(false);
+		};
+		document.addEventListener("pointerdown", onPointer);
+		document.addEventListener("keydown", onKey);
+		return () => {
+			document.removeEventListener("pointerdown", onPointer);
+			document.removeEventListener("keydown", onKey);
+		};
+	}, [open]);
+	const allPlaying = s.playingKey === stationFilterKey(emptyStationFilter());
+	const choose = (action: () => void) => {
+		setOpen(false);
+		action();
+	};
+	return (
+		<div class="station-menu" ref={ref}>
+			<button
+				type="button"
+				class="chip chip-clickable"
+				title="Switch station"
+				aria-haspopup="menu"
+				aria-expanded={open}
+				onClick={() => setOpen(!open)}
+			>
+				<FilterIcon width={13} height={13} />
+				<span>{s.label}</span>
+				<ChevronIcon width={12} height={12} />
+			</button>
+			{open && (
+				<div class="station-popover" role="menu">
+					<div class="station-popover-title">Stations</div>
+					<button
+						type="button"
+						role="menuitemradio"
+						aria-checked={allPlaying}
+						class={`station-option${allPlaying ? " active" : ""}`}
+						disabled={s.applying}
+						onClick={() => choose(() => void app.tuneToAllReleases())}
+					>
+						<span class="station-option-name">All releases</span>
+						<span class="station-option-desc">The whole catalog</span>
+					</button>
+					{s.presets.map((p) => {
+						const active = stationFilterKey(p.filter) === s.playingKey;
+						return (
+							<button
+								key={p.id}
+								type="button"
+								role="menuitemradio"
+								aria-checked={active}
+								class={`station-option${active ? " active" : ""}`}
+								disabled={s.applying}
+								onClick={() => choose(() => void app.tuneToPreset(p.id))}
+							>
+								<span class="station-option-name">{p.name}</span>
+								<span class="station-option-desc">{describeStation(p.filter)}</span>
+							</button>
+						);
+					})}
+					{s.presets.length === 0 && <div class="station-popover-empty">Stations you save in the tuner show up here.</div>}
+					<button
+						type="button"
+						role="menuitem"
+						class="station-option station-option-tuner"
+						onClick={() => choose(() => app.switchTab("tabConstructor"))}
+					>
+						<span class="station-option-name">Open tuner…</span>
+						<span class="station-option-desc">Build or edit a station (G)</span>
+					</button>
+				</div>
+			)}
+		</div>
+	);
+}
+
 function StageTopbar() {
-	const filterText = useApp((s) => describeActiveFilter(s.activeFilter));
 	return (
 		<div class="stage-topbar">
 			<div class="stage-chips">
-				<button type="button" class="chip chip-clickable" title="Station Tuner (G)" onClick={() => app.switchTab("tabConstructor")}>
-					<FilterIcon width={13} height={13} />
-					<span>{filterText}</span>
-				</button>
+				<StationMenu />
 			</div>
 			<button
 				type="button"
@@ -166,7 +258,7 @@ function TrackIdentity() {
 const SHUFFLE_TITLES = {
 	release_shuffle: "Shuffle: Release Mode (Shuffling tracks inside release) (S)",
 	radio: "Shuffle: Station Radio (Random track per release) (S)",
-	sequential: "Shuffle: Off (Playing releases sequentially in order) (S)",
+	sequential: "Shuffle: Off (Each release plays in order) (S)",
 } as const;
 
 const LOOP_TITLES = {
@@ -244,6 +336,18 @@ function Transport() {
 							1
 						</span>
 					)}
+				</button>
+			</div>
+			<div class="transport-left">
+				<button
+					type="button"
+					class={`btn btn-sm btn-ghost next-release-btn${s.shuffle === "radio" ? "" : " emphasized"}`}
+					title="Skip to another release (N)"
+					aria-label="Next Release"
+					onClick={() => void app.nextRelease()}
+				>
+					<NextReleaseIcon width={15} height={15} />
+					<span>Next release</span>
 				</button>
 			</div>
 			<VolumeControl />
@@ -538,6 +642,15 @@ function ReleaseDrawer() {
 						onClick={() => void app.toggleFavoriteCurrentRelease()}
 					>
 						<HeartIcon width={16} height={16} />
+					</button>
+					<button
+						type="button"
+						class="btn-icon-tool"
+						title="Skip to another release (N)"
+						aria-label="Skip to another release"
+						onClick={() => void app.nextRelease()}
+					>
+						<NextReleaseIcon width={16} height={16} />
 					</button>
 					<button
 						type="button"

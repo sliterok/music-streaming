@@ -1,4 +1,4 @@
-import mime from "mime-types";
+import type { Readable } from "node:stream";
 import {
 	PeerConnection,
 	cleanup as cleanupNativeWebRtc,
@@ -7,6 +7,7 @@ import {
 	type IceServer,
 } from "node-datachannel";
 import {
+	PRIORITY_PRELOAD,
 	RTC_BUFFER_HIGH_WATER,
 	RTC_BUFFER_LOW_WATER,
 	RTC_CHUNK_BYTES,
@@ -31,32 +32,54 @@ import type {
 	SignalSlaveSummary,
 	TransportPath,
 } from "../shared/types.ts";
-import type { LocalP2PEngine } from "./local-engine.ts";
+import { audioMimeType, type LocalP2PEngine } from "./local-engine.ts";
 
 const STATUS_PUSH_MS = 1500;
 const STATS_INTERVAL_MS = 1000;
 const ICE_CACHE_MS = 9 * 60 * 1000;
 const RECONNECT_BASE_MS = 2000;
 const RECONNECT_MAX_MS = 30_000;
-const LOW_WATER_POLL_MS = 1000;
+const LOW_WATER_POLL_MS = 250;
+/**
+ * A transfer that has waited this long for its next chunk is waiting on the
+ * swarm: lower-priority transfers may use the link meanwhile.
+ */
+const STARVED_AFTER_MS = 40;
+/** Transfers streaming at once per device; more wait in a priority queue. */
+const MAX_ACTIVE_TRANSFERS = 4;
+const MAX_QUEUED_TRANSFERS = 64;
+/** How long a track's streaming counter stays in the Engine tab after its last byte. */
+const TRANSFER_DISPLAY_MS = 4000;
 /** Close code the VDS uses when a newer desktop takes over the master role. */
 const CLOSE_REPLACED = 4000;
 const FALLBACK_STUN = "stun:stun.cloudflare.com:3478";
 
 interface TransferJob {
+	rid: number;
 	kind: TransferKind;
 	slotId: number;
+	/** Inclusive byte range (ranges only). */
+	start: number;
+	end: number;
 	torrentId: number | null;
 	folder: string;
+	prio: number;
 	cancelled: boolean;
-}
-
-interface ActiveTransfer {
-	job: TransferJob;
-	tx: number;
-	name: string;
+	/** Holding a chunk it is pushing onto the channel; lower priorities wait meanwhile. */
+	sending: boolean;
+	/** When it started waiting for its next chunk (null: not waiting). */
+	awaitingSince: number | null;
+	stream: Readable | null;
 	bytes: number;
 	size: number;
+}
+
+/** Per-track counters for the Engine tab ("Streaming foo.flac · 12 MB / 40 MB"). */
+interface StreamedTrack {
+	name: string;
+	size: number;
+	bytes: number;
+	at: number;
 }
 
 interface SlavePeer {
@@ -72,11 +95,35 @@ interface SlavePeer {
 	lastBytesSent: number;
 	rate: number;
 	rttMs: number | null;
+	/** Waiting to start, highest priority first. */
 	queue: TransferJob[];
-	active: ActiveTransfer | null;
+	/** Streaming now, by request id. */
+	active: Map<number, TransferJob>;
+	streamed: Map<number, StreamedTrack>;
 	lowWaiters: Array<() => void>;
 	statusTimer: ReturnType<typeof setInterval> | null;
 	closed: boolean;
+}
+
+export interface RankedTransfer {
+	prio: number;
+	cancelled: boolean;
+	sending: boolean;
+	awaitingSince: number | null;
+}
+
+/**
+ * Strict priority between a device's transfers: `job` waits while a more
+ * urgent one is sending or about to (it has just asked for its next chunk). A
+ * transfer stuck waiting on the swarm stops blocking the others.
+ */
+export function isOutranked(job: RankedTransfer, others: Iterable<RankedTransfer>, now: number): boolean {
+	for (const other of others) {
+		if (other === job || other.cancelled || other.prio >= job.prio) continue;
+		if (other.sending) return true;
+		if (other.awaitingSince !== null && now - other.awaitingSince < STARVED_AFTER_MS) return true;
+	}
+	return false;
 }
 
 /** Reads the user id from a VDS session token without verifying it (the VDS does). */
@@ -170,7 +217,6 @@ export class MasterRelay {
 	private readonly knownSlaves = new Map<string, SignalSlaveSummary>();
 	private readonly pendingCandidates = new Map<string, Array<{ candidate: string; mid: string }>>();
 	private readonly statsTimer: ReturnType<typeof setInterval>;
-	private txCounter = 0;
 	private destroyed = false;
 
 	constructor(options: MasterRelayOptions) {
@@ -428,7 +474,8 @@ export class MasterRelay {
 			rate: 0,
 			rttMs: null,
 			queue: [],
-			active: null,
+			active: new Map(),
+			streamed: new Map(),
 			lowWaiters: [],
 			statusTimer: null,
 			closed: false,
@@ -534,29 +581,40 @@ export class MasterRelay {
 					this.sendControl(peer, { t: "rpc-res", id: message.id, ok: false, e: (err as Error).message });
 				}
 				break;
-			case "get-track":
-				this.enqueue(peer, { kind: "track", slotId: message.slotId, torrentId: null, folder: "", cancelled: false });
+			case "get-range":
+				this.enqueue(peer, this.newJob(message.rid, "range", message.slotId, message.prio, message.start, message.end));
 				break;
-			case "get-cover":
-				this.enqueue(peer, {
-					kind: "cover",
-					slotId: message.slotId,
-					torrentId: message.torrentId,
-					folder: message.folder,
-					cancelled: false,
-				});
+			case "get-cover": {
+				// Covers can be a few MB: they never hold up audio that is playing.
+				const job = this.newJob(message.rid, "cover", message.slotId, PRIORITY_PRELOAD, 0, 0);
+				job.torrentId = message.torrentId;
+				job.folder = message.folder;
+				this.enqueue(peer, job);
 				break;
+			}
 			case "cancel":
-				for (const job of peer.queue) {
-					if (job.slotId === message.slotId && job.kind === message.kind) job.cancelled = true;
-				}
-				peer.queue = peer.queue.filter((job) => !job.cancelled);
-				if (peer.active && peer.active.job.slotId === message.slotId && peer.active.job.kind === message.kind) {
-					peer.active.job.cancelled = true;
-					this.releaseWaiters(peer);
-				}
+				this.cancelJob(peer, message.rid);
 				break;
 		}
+	}
+
+	private newJob(rid: number, kind: TransferKind, slotId: number, prio: number, start: number, end: number): TransferJob {
+		return {
+			rid,
+			kind,
+			slotId,
+			start,
+			end,
+			torrentId: null,
+			folder: "",
+			prio,
+			cancelled: false,
+			sending: false,
+			awaitingSince: null,
+			stream: null,
+			bytes: 0,
+			size: 0,
+		};
 	}
 
 	private async dispatchRpc(peer: SlavePeer, method: RpcMethod, rawParams: unknown): Promise<unknown> {
@@ -576,6 +634,12 @@ export class MasterRelay {
 				return this.engine.setPlaybackModes(params);
 			case "skip":
 				return await this.engine.skip();
+			case "skipRelease":
+				return await this.engine.skipRelease();
+			case "progress":
+				return this.engine.reportPlayback({ ...params, deviceName: params.deviceName ?? peer.deviceName });
+			case "trackInfo":
+				return this.engine.getTrackInfo(params.slotId);
 			case "play":
 				return await this.engine.playReleaseTrack({ release: params.release, filename: params.filename });
 			case "inspect":
@@ -594,83 +658,145 @@ export class MasterRelay {
 	// ==================== Transfers ====================
 
 	private enqueue(peer: SlavePeer, job: TransferJob) {
-		const duplicate =
-			peer.queue.some((q) => q.kind === job.kind && q.slotId === job.slotId) ||
-			(peer.active && !peer.active.job.cancelled && peer.active.job.kind === job.kind && peer.active.job.slotId === job.slotId);
-		if (duplicate) return;
-		// Covers are tiny: let them jump ahead of queued audio.
-		if (job.kind === "cover") peer.queue.unshift(job);
-		else peer.queue.push(job);
+		if (peer.closed || peer.active.has(job.rid) || peer.queue.some((q) => q.rid === job.rid)) return;
+		if (peer.queue.length >= MAX_QUEUED_TRANSFERS) {
+			this.sendData(peer, { t: "tx-error", rid: job.rid, e: "Too many pending transfers" });
+			return;
+		}
+		// Stable insert: after every queued job of the same or a more urgent priority.
+		const at = peer.queue.findIndex((q) => q.prio > job.prio);
+		if (at < 0) peer.queue.push(job);
+		else peer.queue.splice(at, 0, job);
 		this.pump(peer);
 	}
 
-	private pump(peer: SlavePeer) {
-		if (peer.closed || peer.active || !peer.data || !peer.data.isOpen()) return;
-		const job = peer.queue.shift();
+	private cancelJob(peer: SlavePeer, rid: number) {
+		const queued = peer.queue.findIndex((q) => q.rid === rid);
+		if (queued >= 0) peer.queue.splice(queued, 1);
+		const job = peer.active.get(rid);
 		if (!job) return;
-		const tx = ++this.txCounter;
-		peer.active = { job, tx, name: "", bytes: 0, size: 0 };
-		this.runTransfer(peer, peer.active)
-			.catch((err: Error) => {
-				this.sendData(peer, { t: "tx-error", tx, slotId: job.slotId, kind: job.kind, e: err.message });
-			})
-			.finally(() => {
-				peer.active = null;
-				this.pump(peer);
-			});
+		job.cancelled = true;
+		// Unblocks a read that waits for pieces the swarm has not delivered yet.
+		job.stream?.destroy();
+		this.releaseWaiters(peer);
 	}
 
-	private async runTransfer(peer: SlavePeer, transfer: ActiveTransfer) {
-		const { job, tx } = transfer;
+	private pump(peer: SlavePeer) {
+		while (!peer.closed && peer.active.size < MAX_ACTIVE_TRANSFERS && peer.data?.isOpen()) {
+			const job = peer.queue.shift();
+			if (!job) return;
+			peer.active.set(job.rid, job);
+			this.runTransfer(peer, job)
+				.catch((err: Error) => {
+					if (!job.cancelled) this.sendData(peer, { t: "tx-error", rid: job.rid, e: err.message });
+				})
+				.finally(() => {
+					job.stream?.destroy();
+					job.stream = null;
+					peer.active.delete(job.rid);
+					this.releaseWaiters(peer);
+					this.pump(peer);
+				});
+		}
+	}
+
+	private async runTransfer(peer: SlavePeer, job: TransferJob) {
 		if (job.kind === "cover") {
 			const cover = await this.engine.getCoverArt(job.torrentId, job.slotId, job.folder);
+			if (job.cancelled) return;
 			if (!cover) throw new Error("No cover art available");
-			transfer.name = "cover";
-			transfer.size = cover.buffer.length;
-			this.sendData(peer, { t: "tx-begin", tx, kind: "cover", slotId: job.slotId, size: cover.buffer.length, mime: cover.mime, name: "cover" });
-			await this.sendBytes(peer, transfer, cover.buffer);
-			if (!job.cancelled && !peer.closed) this.sendData(peer, { t: "tx-end", tx, bytes: transfer.bytes });
+			job.size = cover.buffer.length;
+			this.sendData(peer, { t: "tx-begin", rid: job.rid, size: job.size, mime: cover.mime });
+			await this.sendBytes(peer, job, cover.buffer, null);
+			if (!job.cancelled && !peer.closed) this.sendData(peer, { t: "tx-end", rid: job.rid, bytes: job.bytes });
 			return;
 		}
 
 		const slot = this.engine.getSlotForStream(job.slotId, { strict: true });
 		if (!slot || slot.torrent.destroyed) throw new Error("Track is no longer available on the desktop");
 		const file = slot.file;
-		transfer.name = file.name;
-		transfer.size = file.length;
-		const type = mime.lookup(file.name) || "audio/mpeg";
-		this.sendData(peer, { t: "tx-begin", tx, kind: "track", slotId: job.slotId, size: file.length, mime: type, name: file.name });
+		if (job.start >= file.length) throw new Error("Requested range starts past the end of the track");
+		const end = Math.min(job.end, file.length - 1);
+		job.size = end - job.start + 1;
+		this.sendData(peer, { t: "tx-begin", rid: job.rid, size: job.size, mime: audioMimeType(file.name) });
 
-		const stream = file.createReadStream();
-		try {
-			for await (const chunk of stream) {
-				if (job.cancelled || peer.closed) break;
-				await this.sendBytes(peer, transfer, chunk as Uint8Array);
+		let track = peer.streamed.get(job.slotId);
+		if (!track) {
+			track = { name: file.name, size: file.length, bytes: 0, at: Date.now() };
+			peer.streamed.set(job.slotId, track);
+			// Keep only a few recent tracks for the Engine tab.
+			for (const key of peer.streamed.keys()) {
+				if (peer.streamed.size <= 4) break;
+				peer.streamed.delete(key);
 			}
+		}
+
+		// WebTorrent reads `end: 0` as "to the end of the file": ask for one extra byte (sendBytes stops at job.size).
+		const streamEnd = end === 0 && file.length > 1 ? 1 : end;
+		const stream = file.createReadStream({ start: job.start, end: streamEnd });
+		job.stream = stream;
+		const chunks = stream[Symbol.asyncIterator]();
+		try {
+			for (;;) {
+				job.awaitingSince = performance.now();
+				const next = await chunks.next();
+				job.awaitingSince = null;
+				if (next.done || job.cancelled || peer.closed) break;
+				await this.sendBytes(peer, job, next.value as Uint8Array, track);
+				if (job.bytes >= job.size) break;
+			}
+		} catch (err) {
+			if (!job.cancelled) throw err;
 		} finally {
+			job.awaitingSince = null;
 			stream.destroy();
 		}
-		if (!job.cancelled && !peer.closed) this.sendData(peer, { t: "tx-end", tx, bytes: transfer.bytes });
+		if (!job.cancelled && !peer.closed) this.sendData(peer, { t: "tx-end", rid: job.rid, bytes: job.bytes });
 	}
 
-	private async sendBytes(peer: SlavePeer, transfer: ActiveTransfer, data: Uint8Array) {
-		for (let offset = 0; offset < data.byteLength; offset += RTC_CHUNK_BYTES) {
-			if (transfer.job.cancelled || peer.closed) return;
-			const channel = peer.data;
-			if (!channel || !channel.isOpen()) throw new Error("Data channel closed");
-			while (channel.bufferedAmount() > RTC_BUFFER_HIGH_WATER) {
-				await this.waitForLowWater(peer);
-				if (transfer.job.cancelled || peer.closed) return;
+	/**
+	 * Frames a chunk onto the data channel. Waits while the channel is backed up,
+	 * and while a more urgent transfer has bytes ready (strict priority: audio
+	 * that is playing goes before a preload, which goes before covers).
+	 */
+	private async sendBytes(peer: SlavePeer, job: TransferJob, data: Uint8Array, track: StreamedTrack | null) {
+		job.sending = true;
+		try {
+			for (let offset = 0; offset < data.byteLength; offset += RTC_CHUNK_BYTES) {
+				for (;;) {
+					if (job.cancelled || peer.closed) return;
+					const channel = peer.data;
+					if (!channel || !channel.isOpen()) throw new Error("Data channel closed");
+					const outranked = this.isOutranked(peer, job);
+					if (!outranked && channel.bufferedAmount() <= RTC_BUFFER_HIGH_WATER) break;
+					// Re-check soon when only outranked: the other transfer may start waiting on the swarm.
+					await this.waitForLowWater(peer, outranked ? STARVED_AFTER_MS : LOW_WATER_POLL_MS);
+				}
+				const remaining = job.size - job.bytes;
+				if (remaining <= 0) return;
+				const piece = data.subarray(offset, Math.min(offset + RTC_CHUNK_BYTES, data.byteLength, offset + remaining));
+				peer.data?.sendMessageBinary(encodeFrame(job.rid, piece));
+				job.bytes += piece.byteLength;
+				if (track) {
+					track.bytes += piece.byteLength;
+					track.at = Date.now();
+				}
 			}
-			const piece = data.subarray(offset, Math.min(offset + RTC_CHUNK_BYTES, data.byteLength));
-			channel.sendMessageBinary(encodeFrame(transfer.tx, piece));
-			transfer.bytes += piece.byteLength;
+		} finally {
+			job.sending = false;
+			// It asks for its next chunk right away: it keeps precedence unless the swarm makes it wait.
+			job.awaitingSince = performance.now();
+			this.releaseWaiters(peer);
 		}
 	}
 
-	private waitForLowWater(peer: SlavePeer): Promise<void> {
+	private isOutranked(peer: SlavePeer, job: TransferJob): boolean {
+		return isOutranked(job, peer.active.values(), performance.now());
+	}
+
+	private waitForLowWater(peer: SlavePeer, timeoutMs = LOW_WATER_POLL_MS): Promise<void> {
 		return new Promise((resolve) => {
-			const timer = setTimeout(done, LOW_WATER_POLL_MS);
+			const timer = setTimeout(done, timeoutMs);
 			function done() {
 				clearTimeout(timer);
 				resolve();
@@ -723,7 +849,10 @@ export class MasterRelay {
 		this.peers.delete(peerId);
 		peer.closed = true;
 		if (peer.statusTimer) clearInterval(peer.statusTimer);
-		if (peer.active) peer.active.job.cancelled = true;
+		for (const job of peer.active.values()) {
+			job.cancelled = true;
+			job.stream?.destroy();
+		}
 		peer.queue = [];
 		this.releaseWaiters(peer);
 		for (const channel of [peer.control, peer.data]) {
@@ -750,8 +879,12 @@ export class MasterRelay {
 
 	getStatus(): MasterRelayStatus {
 		const slaves: ConnectedSlaveInfo[] = [];
+		const now = Date.now();
 		for (const peer of this.peers.values()) {
-			const active = peer.active;
+			let latest: StreamedTrack | null = null;
+			for (const track of peer.streamed.values()) {
+				if (now - track.at < TRANSFER_DISPLAY_MS && (!latest || track.at > latest.at)) latest = track;
+			}
 			slaves.push({
 				peerId: peer.peerId,
 				deviceName: peer.deviceName,
@@ -762,10 +895,7 @@ export class MasterRelay {
 				transferRateBps: Math.round(peer.rate),
 				rttMs: peer.rttMs,
 				connectedAt: peer.connectedAt,
-				currentTransfer:
-					active && !active.job.cancelled
-						? { kind: active.job.kind, name: active.name, bytes: active.bytes, size: active.size }
-						: null,
+				currentTransfer: latest ? { kind: "track", name: latest.name, bytes: latest.bytes, size: latest.size } : null,
 			});
 		}
 		for (const known of this.knownSlaves.values()) {

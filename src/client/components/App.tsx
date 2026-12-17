@@ -1,9 +1,10 @@
-import { HistoryTab, FavoritesTab, LibraryTab, TunerTab } from "./Collections.tsx";
+import { HistoryTab, FavoritesTab, LibraryTab } from "./Collections.tsx";
 import { MiniDock, MobileNav, MobileTopbar, Sidebar } from "./Chrome.tsx";
 import { useApp } from "./common.tsx";
 import { EngineTab } from "./EngineTab.tsx";
 import { AuthModal, ConfirmModal, DesktopPromptModal, Toasts } from "./Modals.tsx";
 import { NowPlayingTab } from "./NowPlaying.tsx";
+import { TunerTab } from "./Tuner.tsx";
 
 export function App() {
 	const activeTab = useApp((s) => s.activeTab);

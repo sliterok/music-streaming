@@ -21,6 +21,16 @@ export default defineConfig({
 		emptyOutDir: true,
 		target: "es2022",
 		sourcemap: true,
+		rolldownOptions: {
+			input: {
+				main: path.resolve(rootDir, "src/client/index.html"),
+				// Streams remote (WebRTC) tracks to <audio>; must sit at the site root to control every page.
+				"remote-stream-sw": path.resolve(rootDir, "src/client/remote-stream-sw.ts"),
+			},
+			output: {
+				entryFileNames: (chunk) => (chunk.name === "remote-stream-sw" ? "remote-stream-sw.js" : "assets/[name]-[hash].js"),
+			},
+		},
 	},
 	server: {
 		port: 5173,

@@ -2,6 +2,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import type { ConnectedSlaveInfo, SeedingConfig, SeedingMode, TorrentEntryStats, TransportPath } from "../../shared/types.ts";
 import { app } from "../app-controller.ts";
+import type { DataSaverSetting } from "../bridge/slave-bridge.ts";
 import { formatBytes, formatDuration, formatRate, formatTimeAgo } from "../lib/format.ts";
 import { isGitHubUser } from "../state/app-state.ts";
 import { ExternalLink, useApp } from "./common.tsx";
@@ -54,7 +55,7 @@ function SlaveRow({ slave }: { slave: ConnectedSlaveInfo }) {
 				{transfer && (
 					<div class="engine-row-transfer">
 						<span>
-							Sending {transfer.kind === "cover" ? "cover art" : transfer.name} · {formatBytes(transfer.bytes)} /{" "}
+							Streaming {transfer.kind === "cover" ? "cover art" : transfer.name} · {formatBytes(transfer.bytes)} sent of{" "}
 							{formatBytes(transfer.size)}
 						</span>
 						<Progress value={transfer.size > 0 ? (transfer.bytes / transfer.size) * 100 : 0} />
@@ -361,7 +362,8 @@ function SlaveView() {
 				{transfer && (
 					<div class="engine-row-transfer" style={{ marginTop: "0.75rem" }}>
 						<span>
-							Receiving {transfer.name} · {formatBytes(transfer.bytes)} / {formatBytes(transfer.size)}
+							{transfer.mode === "download" ? "Downloading" : "Streaming"} {transfer.name} · {formatBytes(transfer.bytes)} of{" "}
+							{formatBytes(transfer.size)} received
 						</span>
 						<Progress value={transfer.size > 0 ? (transfer.bytes / transfer.size) * 100 : 0} />
 					</div>
@@ -374,7 +376,56 @@ function SlaveView() {
 					</div>
 				)}
 			</div>
+			<DataSaverCard />
 		</>
+	);
+}
+
+const DATA_SAVER_OPTIONS: Array<{ value: DataSaverSetting; label: string }> = [
+	{ value: "auto", label: "Auto" },
+	{ value: "on", label: "Always" },
+	{ value: "off", label: "Off" },
+];
+
+function DataSaverCard() {
+	const s = useApp((st) => ({
+		setting: st.remote?.dataSaverSetting ?? "auto",
+		active: st.remote?.dataSaver ?? false,
+		streaming: st.remote?.streaming ?? true,
+	}));
+	return (
+		<div class="surface-card engine-card">
+			<div class="engine-card-head">
+				<div>
+					<h3 class="engine-card-title">Mobile Data</h3>
+					<p class="engine-card-sub">How much audio this device fetches ahead from your desktop</p>
+				</div>
+				<span class={`engine-badge ${s.active ? "warn" : "muted"}`}>{s.active ? "Saving data" : "Normal"}</span>
+			</div>
+			<div class="pill-row">
+				{DATA_SAVER_OPTIONS.map((o) => (
+					<button
+						key={o.value}
+						type="button"
+						class={`filter-pill${s.setting === o.value ? " active" : ""}`}
+						onClick={() => app.setDataSaver(o.value)}
+					>
+						{o.label}
+					</button>
+				))}
+			</div>
+			<p class="engine-note">
+				{s.setting === "auto"
+					? "Saves data on cellular or when your phone's data saver is on. "
+					: s.setting === "on"
+						? "Always saving data. "
+						: "Never limited. "}
+				{s.active
+					? "Tracks stream about 20 seconds ahead and the next track's first few hundred KB load only near the end of the current one."
+					: "Tracks stream about a minute ahead and the next track's start is fetched early, so skipping is instant."}
+				{!s.streaming && " This browser can't stream progressively, so each track is downloaded whole before it plays."}
+			</p>
+		</div>
 	);
 }
 
@@ -441,16 +492,16 @@ function SignalPathCard() {
 				<div class="oauth-box">
 					<strong style={{ color: "#fff" }}>2. In-Memory Streaming, Prefetching &amp; Seeding</strong>
 					<p style={{ margin: "0.35rem 0 0 0" }}>
-						Tracks stream over HTTP Range requests from memory while the next track is prefetched in the background. Seeding back
-						to the swarm is off by default and configurable above.
+						Tracks stream over HTTP Range requests from memory while the next track is prefetched in the background (only the
+						start of long mixes, until they play). Seeding back to the swarm is off by default and configurable above.
 					</p>
 				</div>
 				<div class="oauth-box">
 					<strong style={{ color: "#fff" }}>3. Your Devices over WebRTC</strong>
 					<p style={{ margin: "0.35rem 0 0 0" }}>
 						Phones and browsers signed in with the same GitHub account join a private signaling room on the server. Audio then
-						flows from the desktop over an encrypted WebRTC DataChannel, directly or via Cloudflare TURN when no direct path
-						exists.
+						streams from the desktop over an encrypted WebRTC DataChannel, directly or via Cloudflare TURN when no direct path
+						exists. Only what is played (plus a short read-ahead) is transferred, so skipping a long mix costs almost nothing.
 					</p>
 				</div>
 				<div class="oauth-box" style={{ marginBottom: 0 }}>

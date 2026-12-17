@@ -35,6 +35,8 @@ export class AudioEngine {
 	private releaseTimer: ReturnType<typeof setTimeout> | null = null;
 	private holdTimer: ReturnType<typeof setTimeout> | null = null;
 	private metadataKey = "";
+	/** Position to jump to once the current source's metadata is known. */
+	private pendingSeek: number | null = null;
 	/** True while the app is between tracks; suppresses pause bookkeeping. */
 	transitioning = false;
 	/** The controller vetoes the end-of-track pre-roll (e.g. single-track loop). */
@@ -60,6 +62,7 @@ export class AudioEngine {
 			this.scheduleRelease();
 		});
 		this.el.addEventListener("timeupdate", () => this.checkPreroll());
+		this.el.addEventListener("loadedmetadata", () => this.applyPendingSeek());
 	}
 
 	get hasSource(): boolean {
@@ -71,10 +74,30 @@ export class AudioEngine {
 		return Number.isFinite(d) && d > 0 ? d : 0;
 	}
 
-	/** Swaps the source in place. The element is never emptied. */
-	load(url: string) {
+	/**
+	 * Swaps the source in place (the element is never emptied); `startAt`
+	 * resumes mid-track. The same URL is reloaded only after an error.
+	 */
+	load(url: string, startAt = 0) {
 		this.transitioning = true;
-		if (this.el.getAttribute("src") !== url) this.el.src = url;
+		if (this.el.getAttribute("src") !== url || this.el.error) this.el.src = url;
+		this.pendingSeek = startAt > 0.5 ? startAt : null;
+		this.applyPendingSeek();
+	}
+
+	/** Jumps to a position, as soon as the source's duration is known. */
+	seek(seconds: number) {
+		this.pendingSeek = Math.max(0, seconds);
+		this.applyPendingSeek();
+	}
+
+	private applyPendingSeek() {
+		const target = this.pendingSeek;
+		if (target === null || this.el.readyState < HTMLMediaElement.HAVE_METADATA) return;
+		this.pendingSeek = null;
+		const duration = this.duration;
+		// Landing on the very end would just fire `ended`.
+		this.el.currentTime = duration > 0 ? Math.min(target, Math.max(0, duration - 1)) : target;
 	}
 
 	async play(): Promise<void> {

@@ -186,6 +186,31 @@ export const DiscIcon = (p: SvgProps) => (
 	</Stroke>
 );
 
+/** A record with a forward chevron: "skip to another release". */
+export const NextReleaseIcon = (p: SvgProps) => (
+	<Stroke stroke-linecap="round" stroke-linejoin="round" {...p}>
+		<circle cx="9" cy="12" r="7" />
+		<circle cx="9" cy="12" r="1.6" />
+		<path d="M18 7l4 5-4 5" />
+	</Stroke>
+);
+
+export const BookmarkIcon = (p: SvgProps) => (
+	<Stroke stroke-linecap="round" stroke-linejoin="round" {...p}>
+		<path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
+	</Stroke>
+);
+
+export const ShuffleSmallIcon = (p: SvgProps) => (
+	<Stroke stroke-linecap="round" stroke-linejoin="round" {...p}>
+		<polyline points="16 3 21 3 21 8" />
+		<line x1="4" y1="20" x2="21" y2="3" />
+		<polyline points="21 16 21 21 16 21" />
+		<line x1="15" y1="15" x2="21" y2="21" />
+		<line x1="4" y1="4" x2="9" y2="9" />
+	</Stroke>
+);
+
 export const BanIcon = (p: SvgProps) => (
 	<Stroke {...p}>
 		<circle cx="12" cy="12" r="10" />

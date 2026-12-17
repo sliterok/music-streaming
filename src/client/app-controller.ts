@@ -1,4 +1,13 @@
 import {
+	STATION_LIMITS,
+	cleanPresetName,
+	findPreset,
+	normalizeStationFilter,
+	stationFilterKey,
+	type StationFilter,
+	type StationPreset,
+} from "../shared/station-filter.ts";
+import {
 	SHUFFLE_MODES,
 	LOOP_MODES,
 	isLoopMode,
@@ -17,17 +26,19 @@ import {
 	type ShuffleMode,
 	type UserProfile,
 } from "../shared/types.ts";
-import { ApiError, setGuestIdentity, vds, type ConstructorFilter } from "./api/vds.ts";
+import { ApiError, setGuestIdentity, vds } from "./api/vds.ts";
 import { AudioEngine } from "./audio/audio-engine.ts";
 import { LocalBridge, readLocalBridgeParams } from "./bridge/local-bridge.ts";
-import { SlaveBridge, type RemoteLinkSnapshot, type RemoteLinkState } from "./bridge/slave-bridge.ts";
+import { SlaveBridge, type DataSaverSetting, type RemoteLinkSnapshot, type RemoteLinkState } from "./bridge/slave-bridge.ts";
 import type { EngineBridge } from "./bridge/types.ts";
 import { copyText } from "./lib/clipboard.ts";
 import { isMobileScreen, myDeviceId, myDeviceName } from "./lib/device.ts";
 import { computeHueFromString, formatYearRange } from "./lib/format.ts";
+import { canNarrow, decadesOf, toggleDecade } from "./lib/tuner.ts";
 import {
 	DEFAULT_RELEASE_URL,
 	TAB_IDS,
+	activeStation,
 	emptyTuner,
 	isGitHubUser,
 	store,
@@ -57,6 +68,8 @@ const AUTH_POLL_LIMIT_MS = 5 * 60_000;
 const MASTER_SESSION_REFRESH_MS = 12 * 3600_000;
 const TOAST_MS = 2800;
 const LOW_CANDIDATES = 4;
+/** Releases the tuner shows from the station it is editing. */
+const TUNER_SAMPLE_SIZE = 8;
 
 const EMPTY_EVENTS: EngineEvents = { deadReleaseIds: [], discoveredFiles: [] };
 
@@ -74,7 +87,28 @@ interface ApplyOptions {
 	allowHandover: boolean;
 	/** Mode epoch captured when the status was requested. */
 	modeEpoch?: number;
+	/** Switch counter captured when the status was requested: stale if a track change began since. */
+	switchSeq?: number;
+	/** The (provisional) result of the track change in progress. */
+	fromSwitch?: boolean;
 }
+
+/** The account's shared playhead as last received, for following another device. */
+interface SharedPlayhead {
+	slotId: number;
+	position: number;
+	duration: number;
+	playing: boolean;
+	deviceId: string | null;
+	deviceName: string | null;
+	/** performance.now() when it was received. */
+	at: number;
+}
+
+/** A position jump smaller than this is not worth a seek on handover. */
+const HANDOVER_SEEK_MIN_SEC = 1.5;
+/** How often the player's position bounds a remote device's read-ahead. */
+const PLAYHEAD_SYNC_MS = 1000;
 
 export type ReleaseFilesResult = { kind: "files"; files: AudioFileEntry[] } | { kind: "empty" } | { kind: "desktop-required" };
 
@@ -120,8 +154,14 @@ function demoToEngineStatus(demo: DemoStatus): EngineStatus {
 		lastError: null,
 		activeDeviceId: demo.activeDeviceId,
 		activeDeviceName: null,
+		playback: null,
 		events: EMPTY_EVENTS,
 	};
+}
+
+function sameRelease(a: { dbId: number | null; magnet: string | null }, b: { dbId: number | null; magnet: string | null }): boolean {
+	if (a.dbId && b.dbId) return a.dbId === b.dbId;
+	return Boolean(a.magnet && a.magnet === b.magnet);
 }
 
 /** The status the engine will report once its prefetched track becomes current. */
@@ -148,32 +188,9 @@ function promoteNext(status: EngineStatus): EngineStatus | null {
 		nextSlotId: null,
 		next: null,
 		hasSlot: true,
+		playback: null,
 		events: EMPTY_EVENTS,
 	};
-}
-
-function parseTunerSettings(raw: unknown): ConstructorFilter | null {
-	try {
-		let parsed = (typeof raw === "string" ? JSON.parse(raw) : raw) as Record<string, unknown> | null;
-		if (!parsed || typeof parsed !== "object") return null;
-		const nested = parsed.genreConstructor as Record<string, unknown> | undefined;
-		const toYear = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
-		const yearFrom = toYear(parsed.yearFrom) ?? toYear(nested?.yearFrom);
-		const yearTo = toYear(parsed.yearTo) ?? toYear(nested?.yearTo);
-		if (nested && typeof nested === "object") parsed = nested;
-		const groups = Array.isArray(parsed.groups)
-			? parsed.groups
-					.filter((g): g is { operator?: unknown; genres?: unknown } => typeof g === "object" && g !== null)
-					.map((g) => ({
-						operator: g.operator === "AND" ? ("AND" as const) : ("OR" as const),
-						genres: Array.isArray(g.genres) ? g.genres.filter((x): x is string => typeof x === "string") : [],
-					}))
-			: [];
-		return { conjunction: parsed.conjunction === "OR" ? "OR" : "AND", groups, yearFrom, yearTo };
-	} catch (err) {
-		console.warn("Failed to parse filter_json", err);
-		return null;
-	}
 }
 
 function errorMessage(err: unknown): string {
@@ -194,11 +211,25 @@ export class AppController {
 	private lastSeenSlotId: number | null = null;
 	private lastEngineStatus: EngineStatus | null = null;
 	private advancing = false;
+	/**
+	 * A track change the listener asked for is on its way to the engine. Until
+	 * it lands the old track must not resume, and statuses that may predate it
+	 * are ignored (they would load the old track again).
+	 */
+	private switching = false;
+	private switchSeq = 0;
 	private claimInFlight = false;
 	private claimEpoch = 0;
 	private modeEpoch = 0;
 	private modesInFlight = 0;
 	private coverKey: string | null = null;
+	private shared: SharedPlayhead | null = null;
+	private followTimer: ReturnType<typeof setInterval> | null = null;
+	/** Slots whose playback reached `playing` (stream failures before that mean streaming is broken). */
+	private readonly startedSlots = new Set<number>();
+	private readonly streamRetries = new Map<number, number>();
+	private preloadAskedFor: { slotId: number; at: number } | null = null;
+	private lastPlayheadSync = 0;
 
 	// Catalog bookkeeping
 	private currentHistoryId: number | null = null;
@@ -223,6 +254,7 @@ export class AppController {
 	private engineStatsTimer: ReturnType<typeof setInterval> | null = null;
 	private volumeTimer: ReturnType<typeof setTimeout> | null = null;
 	private tunerTimer: ReturnType<typeof setTimeout> | null = null;
+	private tunerPreviewSeq = 0;
 	private searchTimer: ReturnType<typeof setTimeout> | null = null;
 	private authPollTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -284,9 +316,13 @@ export class AppController {
 	}
 
 	private async loadFiltersAndSettings() {
+		const presets = this.loadPresets();
 		try {
 			const filters = await vds.getFilters();
-			store.set({ genres: filters.genres || [], activeFilter: filters.currentFilter ?? null });
+			const genreCounts = filters.genreCounts ?? (filters.genres || []).map((genre) => ({ genre, count: 0 }));
+			const activeFilter = filters.currentFilter ?? null;
+			// The tuner opens on the station that is playing.
+			store.set({ genreCounts, catalogDecades: decadesOf(filters.years || []), activeFilter, tuner: activeStation(activeFilter) });
 		} catch (err) {
 			console.warn("Filters load error", err);
 		}
@@ -296,14 +332,15 @@ export class AppController {
 				const patch: Partial<AppState> = {};
 				if (isShuffleMode(settings.shuffle_mode)) patch.shuffleMode = settings.shuffle_mode;
 				if (isLoopMode(settings.loop_mode)) patch.loopMode = settings.loop_mode;
-				const tuner = parseTunerSettings(settings.filter_json);
-				if (tuner) patch.tuner = tuner;
 				store.set(patch);
 				if (settings.volume !== undefined && settings.volume !== null) this.applyVolume(settings.volume, false);
 			}
 		} catch (err) {
 			console.warn("Settings load error", err);
 		}
+		await presets;
+		const { presets: saved, tuner } = store.get();
+		store.set({ tunerPresetId: findPreset(saved, tuner)?.id ?? null });
 		this.scheduleTunerPreview();
 	}
 
@@ -486,6 +523,7 @@ export class AppController {
 		void this.loadHistory(true);
 		void this.loadFavorites();
 		void this.loadReleaseCounts();
+		void this.loadFiltersAndSettings();
 		await this.syncMasterSession();
 		this.maybeStartRemote();
 		void this.refreshStatus();
@@ -509,6 +547,7 @@ export class AppController {
 			void this.loadHistory(true);
 			void this.loadFavorites();
 			void this.loadReleaseCounts();
+			void this.loadFiltersAndSettings();
 			void this.refreshStatus();
 			this.toast("Signed out");
 		} catch (err) {
@@ -535,6 +574,7 @@ export class AppController {
 		if (this.local || this.remote) return;
 		if (!isGitHubUser(store.get().user) || !SlaveBridge.isSupported()) return;
 		this.remote = new SlaveBridge({
+			// Pushes arrive in order with RPC replies, so only an in-flight track change can outdate them.
 			onStatus: (status) => {
 				if (this.bridge === this.remote) this.applyEngineStatus(status, { allowHandover: !this.claimInFlight });
 			},
@@ -573,6 +613,10 @@ export class AppController {
 		this.remote?.reconnect();
 	}
 
+	setDataSaver(setting: DataSaverSetting) {
+		this.remote?.setDataSaver(setting);
+	}
+
 	// ==================== Engine status ====================
 
 	async refreshStatus() {
@@ -587,9 +631,10 @@ export class AppController {
 			}
 			const claimEpoch = this.claimEpoch;
 			const modeEpoch = this.modeEpoch;
+			const switchSeq = this.switchSeq;
 			const status = await bridge.getStatus();
 			if (bridge !== this.bridge) return;
-			this.applyEngineStatus(status, { allowHandover: claimEpoch === this.claimEpoch, modeEpoch });
+			this.applyEngineStatus(status, { allowHandover: claimEpoch === this.claimEpoch, modeEpoch, switchSeq });
 		} catch (err) {
 			console.warn("Poll status error", err);
 		} finally {
@@ -616,6 +661,11 @@ export class AppController {
 	private applyEngineStatus(status: EngineStatus, opts: ApplyOptions) {
 		const bridge = this.bridge;
 		if (!bridge) return;
+		if (!opts.fromSwitch) {
+			// Produced before the track change the listener just asked for: it would bring the old track back.
+			if (this.switching) return;
+			if (opts.switchSeq !== undefined && opts.switchSeq !== this.switchSeq) return;
+		}
 		this.lastEngineStatus = status;
 
 		void this.processEngineEvents(status.events);
@@ -649,9 +699,12 @@ export class AppController {
 			this.onNewSlot(status);
 		}
 
+		this.updateShared(status);
+
 		if (status.slotId && status.slotId !== this.loadedSlotId && status.slotId !== this.loadingSlotId) {
 			const mine = !status.activeDeviceId || status.activeDeviceId === myDeviceId;
 			if (this.wantPlaying && mine) void this.loadSlot(status.slotId, true);
+			// Local audio is free to preload; a remote device only fetches what it plays.
 			else if (!this.wantPlaying && bridge.kind === "local") void this.loadSlot(status.slotId, false);
 		}
 
@@ -659,13 +712,67 @@ export class AppController {
 		if (status.dbId && status.dbId !== this.drawerTorrentId && !this.drawerFetching) void this.loadDrawer();
 		this.updateMediaMetadata();
 
-		if (bridge.kind === "slave") {
-			const keep = [status.slotId, status.nextSlotId, this.loadedSlotId, this.loadingSlotId].filter(
-				(id): id is number => typeof id === "number",
-			);
-			bridge.retainTracks(keep);
-			if (this.wantPlaying && status.nextSlotId && status.nextTrackReady) bridge.prefetchTrack(status.nextSlotId);
-		}
+		const keep = [status.slotId, status.nextSlotId, this.loadedSlotId, this.loadingSlotId].filter(
+			(id): id is number => typeof id === "number",
+		);
+		bridge.retainTracks(keep);
+		this.maybePreloadNext();
+	}
+
+	/** Remembers where the account's playhead is, to follow it and to resume from it here. */
+	private updateShared(status: EngineStatus) {
+		const pb = status.playback;
+		this.shared =
+			pb && pb.slotId === status.slotId
+				? {
+						slotId: pb.slotId,
+						position: pb.position,
+						duration: pb.duration,
+						playing: pb.playing,
+						deviceId: pb.deviceId,
+						deviceName: pb.deviceName,
+						at: performance.now(),
+					}
+				: null;
+		this.syncTime();
+	}
+
+	/** The shared playhead of a slot right now (extrapolated while it plays). */
+	private sharedPosition(slotId: number | null): number | null {
+		const s = this.shared;
+		if (!s || s.slotId !== slotId) return null;
+		const position = s.position + (s.playing ? (performance.now() - s.at) / 1000 : 0);
+		return s.duration > 0 ? Math.min(position, s.duration) : position;
+	}
+
+	/** This device is idle while the account's playhead lives elsewhere: show that one. */
+	private isFollowing(): boolean {
+		const slotId = this.lastEngineStatus?.slotId ?? null;
+		const s = this.shared;
+		if (!slotId || !s || s.slotId !== slotId) return false;
+		if (this.wantPlaying && this.loadedSlotId === slotId) return false;
+		return s.deviceId !== myDeviceId || this.loadedSlotId !== slotId;
+	}
+
+	/**
+	 * Fetches the next track's head once the current one is flowing, so a skip
+	 * starts at once. The bridge's data policy decides how much, and how close to
+	 * the end of the current track (data saver waits until the last seconds).
+	 */
+	private maybePreloadNext() {
+		const bridge = this.bridge;
+		const status = this.lastEngineStatus;
+		if (!bridge || bridge.kind !== "slave" || !status?.nextSlotId || !status.nextTrackReady) return;
+		if (!this.wantPlaying || this.switching || this.loadedSlotId !== status.slotId) return;
+		const el = this.audio.el;
+		if (el.paused || el.readyState < HTMLMediaElement.HAVE_FUTURE_DATA || el.currentTime < 3) return;
+		const next = status.nextSlotId;
+		if (bridge.isPreloaded(next)) return;
+		const asked = this.preloadAskedFor;
+		if (asked && asked.slotId === next && performance.now() - asked.at < 15_000) return;
+		const duration = this.audio.duration;
+		const remaining = duration > 0 ? duration - el.currentTime : Infinity;
+		if (bridge.preloadTrack(next, remaining)) this.preloadAskedFor = { slotId: next, at: performance.now() };
 	}
 
 	private onNewSlot(status: EngineStatus) {
@@ -808,7 +915,11 @@ export class AppController {
 		return false;
 	}
 
-	private async loadSlot(slotId: number, autoplay: boolean) {
+	/**
+	 * Points the player at a slot. `startAt` resumes mid-track (handover from
+	 * another device); a remote device then only fetches from that point on.
+	 */
+	private async loadSlot(slotId: number, autoplay: boolean, startAt = 0) {
 		const bridge = this.bridge;
 		if (!bridge) return;
 		const token = ++this.loadToken;
@@ -835,13 +946,19 @@ export class AppController {
 		this.loadingSlotId = null;
 		this.loadedSlotId = slotId;
 		store.set({ loadingSlotId: null });
-		this.audio.load(url);
+		this.audio.load(url, startAt);
+		bridge.setPlayhead(slotId, startAt, 0);
 		this.syncTime();
 
 		if (!this.wantPlaying) {
 			this.audio.transitioning = false;
 			return;
 		}
+		await this.playLoaded();
+	}
+
+	/** Starts the loaded track; never called while it is not the engine's current one. */
+	private async playLoaded() {
 		try {
 			await this.audio.play();
 		} catch (err) {
@@ -866,9 +983,15 @@ export class AppController {
 	private async startPlayback() {
 		this.wantPlaying = true;
 		store.set({ isPlaying: true });
+		this.audio.setPlaybackState(true);
 		const status = this.lastEngineStatus;
 		const claim = status?.activeDeviceId === myDeviceId ? Promise.resolve() : this.claimPlayback();
 
+		if (this.switching) {
+			// The new track starts as soon as the engine confirms it; the old one stays stopped.
+			this.audio.holdSession();
+			return;
+		}
 		if (!status?.slotId) {
 			// Nothing is ready yet: playback starts as soon as the engine reports a track.
 			store.set({ playLabel: "Connecting to BitTorrent swarm..." });
@@ -877,19 +1000,19 @@ export class AppController {
 			await this.refreshStatus();
 			return;
 		}
-		this.audio.setPlaybackState(true);
+
+		// Continue where the account's playhead is (another device may have been playing).
+		const resumeAt = this.sharedPosition(status.slotId);
 		if (this.loadedSlotId !== status.slotId) {
-			if (this.loadingSlotId !== status.slotId) void this.loadSlot(status.slotId, true);
+			if (this.loadingSlotId !== status.slotId) void this.loadSlot(status.slotId, true, resumeAt ?? 0);
 			else this.audio.holdSession();
 			return;
 		}
-		try {
-			await this.audio.play();
-			this.startProgressReporting();
-			this.reportProgress({ isPlaying: true, deviceId: myDeviceId });
-		} catch (err) {
-			console.warn("Audio play error", err);
+		if (resumeAt !== null && this.shared?.deviceId !== myDeviceId) {
+			const el = this.audio.el;
+			if (Math.abs((el.currentTime || 0) - resumeAt) > HANDOVER_SEEK_MIN_SEC) this.audio.seek(resumeAt);
 		}
+		await this.playLoaded();
 	}
 
 	private pausePlayback(report: boolean) {
@@ -898,21 +1021,68 @@ export class AppController {
 		this.audio.setPlaybackState(false);
 		store.set({ isPlaying: false, playLabel: null });
 		this.stopProgressReporting();
-		if (report) this.reportProgress({ isPlaying: false, deviceId: myDeviceId });
+		if (report) this.reportProgress({ isPlaying: false });
+		this.syncTime();
 	}
 
 	private async claimPlayback() {
 		const bridge = this.bridge;
 		if (!bridge) return;
 		this.claimInFlight = true;
+		const switchSeq = this.switchSeq;
 		try {
 			const status = await bridge.claim({ deviceId: myDeviceId, deviceName: myDeviceName });
 			this.claimEpoch++;
-			if (bridge === this.bridge) this.applyEngineStatus(status, { allowHandover: false });
+			if (bridge === this.bridge) {
+				this.applyEngineStatus(status, { allowHandover: false, switchSeq });
+				// Audio often starts before the claim is confirmed, and that first report was held
+				// back: share the playhead now so the other devices follow without waiting.
+				if (this.wantPlaying && !this.audio.el.paused) this.reportProgress();
+			}
 		} catch (err) {
 			console.warn("Playback claim failed:", errorMessage(err));
 		} finally {
 			this.claimInFlight = false;
+		}
+	}
+
+	/**
+	 * Begins a track change the listener asked for: the old track stops at once
+	 * (the OS media session is held meanwhile) and cannot be resumed until the
+	 * engine has answered.
+	 */
+	private beginSwitch(label: string): number {
+		const seq = ++this.switchSeq;
+		this.switching = true;
+		if (!this.audio.el.paused) {
+			this.audio.transitioning = true;
+			this.audio.el.pause();
+		}
+		if (this.wantPlaying) this.audio.holdSession();
+		store.set({ playLabel: label, swarm: "buffering" });
+		return seq;
+	}
+
+	/** Ends a track change: starts the confirmed track, or resumes if nothing changed. */
+	private endSwitch(seq: number, failed: boolean) {
+		if (seq !== this.switchSeq) return;
+		this.switching = false;
+		const status = this.lastEngineStatus;
+		if (failed) {
+			store.set({ playLabel: null });
+			this.audio.transitioning = false;
+		}
+		if (!this.wantPlaying) {
+			// Paused: the new track waits for play, so nothing is loading any more.
+			store.set({ playLabel: null });
+			if (this.audio.el.paused) this.audio.releaseSession();
+			return;
+		}
+		if (!status?.slotId) return;
+		if (this.loadedSlotId === status.slotId) {
+			if (this.audio.el.paused && this.loadingSlotId === null) void this.playLoaded();
+		} else if (this.loadingSlotId !== status.slotId) {
+			void this.loadSlot(status.slotId, true);
 		}
 	}
 
@@ -937,33 +1107,36 @@ export class AppController {
 	}
 
 	/**
-	 * Moves to the next track. When the engine already has it prefetched the
-	 * audio switches immediately and the engine is told afterwards.
+	 * Moves to the next track (`release`: to another release). When the engine
+	 * already has that track prefetched the audio switches immediately and the
+	 * engine is told afterwards.
 	 */
-	private async advance(label: string) {
+	private async advance(label: string, release = false) {
 		const bridge = this.bridge;
 		if (!bridge || this.advancing) return;
 		this.advancing = true;
-		if (this.wantPlaying) this.audio.holdSession();
-		store.set({ playLabel: label, swarm: "buffering" });
+		const seq = this.beginSwitch(label);
+		let failed = false;
 		try {
-			const provisional = this.lastEngineStatus ? promoteNext(this.lastEngineStatus) : null;
-			if (provisional) {
-				this.applyEngineStatus(provisional, { allowHandover: false });
-			} else {
+			const last = this.lastEngineStatus;
+			const next = last?.next ?? null;
+			const fastPath = last && next && (!release || !sameRelease(last, next)) ? promoteNext(last) : null;
+			if (fastPath) {
+				this.applyEngineStatus(fastPath, { allowHandover: false, fromSwitch: true });
+			} else if (release || (last?.candidateCount ?? 0) < LOW_CANDIDATES) {
 				await this.feedCandidates(false);
 			}
-			const status = await bridge.skip();
-			if (bridge !== this.bridge) return;
-			this.applyEngineStatus(status, { allowHandover: false });
+			const status = release ? await bridge.skipRelease() : await bridge.skip();
+			if (bridge !== this.bridge || seq !== this.switchSeq) return;
+			this.applyEngineStatus(status, { allowHandover: false, fromSwitch: true });
 			if (!status.slotId) throw new Error(status.lastError || "No playable track found");
 		} catch (err) {
+			failed = true;
 			console.error("Skip error", err);
-			this.toast("Failed to switch track", "error");
-			store.set({ playLabel: null });
-			if (this.audio.el.paused) this.audio.releaseSession();
+			this.toast(release ? "Failed to switch release" : "Failed to switch track", "error");
 		} finally {
 			this.advancing = false;
+			this.endSwitch(seq, failed);
 		}
 	}
 
@@ -972,16 +1145,29 @@ export class AppController {
 		await this.advance("Loading Next...");
 	}
 
+	/** Leaves the current release for another one (the next-track button stays within it when shuffle is off). */
+	async nextRelease() {
+		if (!this.requirePlayback()) return;
+		await this.advance("Loading next release...", true);
+	}
+
 	/** Replaces the engine queue (dropping its prefetched track) and moves on. */
 	private async skipAfterQueueChange(label: string) {
 		const bridge = this.bridge;
 		if (!bridge) return;
-		if (this.wantPlaying) this.audio.holdSession();
-		store.set({ playLabel: label, swarm: "buffering" });
-		await this.feedCandidates(true);
-		const status = await bridge.skip();
-		if (bridge === this.bridge) this.applyEngineStatus(status, { allowHandover: false });
-		if (!status.slotId) store.set({ playLabel: null });
+		const seq = this.beginSwitch(label);
+		let failed = false;
+		try {
+			await this.feedCandidates(true);
+			const status = await bridge.skipRelease();
+			if (bridge === this.bridge && seq === this.switchSeq) this.applyEngineStatus(status, { allowHandover: false, fromSwitch: true });
+			if (!status.slotId) failed = true;
+		} catch (err) {
+			failed = true;
+			throw err;
+		} finally {
+			this.endSwitch(seq, failed);
+		}
 	}
 
 	async banCurrent() {
@@ -1041,22 +1227,15 @@ export class AppController {
 
 			this.currentHistoryId = prev.historyId;
 			this.skipNextHistoryRecord = true;
-			this.wantPlaying = true;
-			store.set({ isPlaying: true, playLabel: "Loading previous track...", swarm: "buffering" });
-			this.audio.holdSession();
-			void this.claimPlayback();
-			try {
-				const next = await bridge.play({ release: toReleaseRef(prev.release), filename: prev.filename });
-				if (bridge === this.bridge) this.applyEngineStatus(next, { allowHandover: false });
-			} catch (err) {
+			await this.switchTo("Loading previous track...", () =>
+				bridge.play({ release: toReleaseRef(prev.release), filename: prev.filename }),
+			).catch((err: unknown) => {
 				this.skipNextHistoryRecord = false;
 				throw err;
-			}
+			});
 		} catch (err) {
 			console.error("Prev track error", err);
 			this.toast("Failed to load previous track", "error");
-			store.set({ playLabel: null });
-			if (this.audio.el.paused) this.audio.releaseSession();
 		}
 	}
 
@@ -1065,26 +1244,48 @@ export class AppController {
 		const bridge = this.bridge;
 		if (!bridge) return;
 		try {
-			this.wantPlaying = true;
-			store.set({ isPlaying: true, playLabel: "Loading selected track...", swarm: "buffering" });
-			this.audio.setPlaybackState(true);
-			this.audio.holdSession();
-			void this.claimPlayback();
-			const release = await vds.getRelease(torrentId);
-			const status = await bridge.play({ release: toReleaseRef(release), filename });
-			if (bridge === this.bridge) this.applyEngineStatus(status, { allowHandover: false });
+			await this.switchTo("Loading selected track...", async () => {
+				const release = await vds.getRelease(torrentId);
+				return await bridge.play({ release: toReleaseRef(release), filename });
+			});
 		} catch (err) {
 			console.error("Play specific track error", err);
 			this.toast("Failed to load selected track", "error");
-			store.set({ playLabel: null });
-			if (this.audio.el.paused) this.audio.releaseSession();
+		}
+	}
+
+	/** Plays what `request` makes the engine's current track, here, from its start. */
+	private async switchTo(label: string, request: () => Promise<EngineStatus>) {
+		const bridge = this.bridge;
+		if (!bridge) return;
+		const wasPlaying = this.wantPlaying;
+		const seq = this.beginSwitch(label);
+		this.wantPlaying = true;
+		store.set({ isPlaying: true });
+		this.audio.setPlaybackState(true);
+		this.audio.holdSession();
+		void this.claimPlayback();
+		let failed = true;
+		try {
+			const status = await request();
+			if (bridge === this.bridge && seq === this.switchSeq) {
+				this.applyEngineStatus(status, { allowHandover: false, fromSwitch: true });
+				failed = !status.slotId;
+			}
+		} finally {
+			// A failed pick must not wake up the track that was paused before it.
+			if (failed && !wasPlaying && seq === this.switchSeq) this.pausePlayback(false);
+			this.endSwitch(seq, failed);
 		}
 	}
 
 	seekTo(time: number, report = false) {
 		const duration = this.audio.duration;
 		if (!duration) return;
-		this.audio.el.currentTime = Math.max(0, Math.min(duration, time));
+		const target = Math.max(0, Math.min(duration, time));
+		this.audio.el.currentTime = target;
+		// A remote device fetches from the new position right away.
+		if (this.loadedSlotId) this.bridge?.setPlayhead(this.loadedSlotId, target, duration);
 		this.syncTime();
 		if (report) this.reportProgress();
 	}
@@ -1130,10 +1331,11 @@ export class AppController {
 		const bridge = this.bridge;
 		if (!bridge) return;
 		this.modesInFlight++;
+		const switchSeq = this.switchSeq;
 		try {
 			const status = await bridge.setModes(modes);
 			this.modesInFlight--;
-			if (bridge === this.bridge) this.applyEngineStatus(status, { allowHandover: false });
+			if (bridge === this.bridge) this.applyEngineStatus(status, { allowHandover: false, switchSeq });
 		} catch {
 			this.modesInFlight--;
 		}
@@ -1174,30 +1376,75 @@ export class AppController {
 		return active instanceof HTMLInputElement && active.type === "range";
 	}
 
+	/**
+	 * Publishes the playhead for the UI: this device's own player, or, while it
+	 * is idle, the account's shared playhead (another device playing).
+	 */
 	private syncTime() {
-		const el = this.audio.el;
-		store.set({
-			currentTime: el.currentTime || 0,
-			duration: this.audio.duration,
-			bufferedFrac: this.audio.bufferedFraction(),
-		});
-		this.audio.updatePositionState();
+		const following = this.isFollowing();
+		const shared = this.shared;
+		if (following && shared) {
+			const local = this.loadedSlotId === shared.slotId;
+			store.set({
+				currentTime: this.sharedPosition(shared.slotId) ?? 0,
+				duration: shared.duration || (local ? this.audio.duration : 0),
+				bufferedFrac: local ? this.audio.bufferedFraction() : 0,
+				remotePlayer: shared.playing && shared.deviceId !== myDeviceId ? shared.deviceName || "another device" : null,
+			});
+		} else {
+			const el = this.audio.el;
+			const current = this.lastEngineStatus?.slotId ?? null;
+			const showLocal = current === null || this.loadedSlotId === current;
+			store.set({
+				currentTime: showLocal ? el.currentTime || 0 : 0,
+				duration: showLocal ? this.audio.duration : 0,
+				bufferedFrac: showLocal ? this.audio.bufferedFraction() : 0,
+				remotePlayer: null,
+			});
+			this.audio.updatePositionState();
+		}
+		this.syncFollowTimer(following && Boolean(shared?.playing));
 	}
 
-	private reportProgress(extra: { isPlaying?: boolean; position?: number; deviceId?: string } = {}) {
+	/** Moves the displayed time of a device playing elsewhere between status updates. */
+	private syncFollowTimer(active: boolean) {
+		if (active && !this.followTimer) {
+			this.followTimer = setInterval(() => this.syncTime(), 500);
+		} else if (!active && this.followTimer) {
+			clearInterval(this.followTimer);
+			this.followTimer = null;
+		}
+	}
+
+	private reportProgress(extra: { isPlaying?: boolean; position?: number } = {}) {
 		const hasExtra = Object.keys(extra).length > 0;
 		const duration = this.audio.duration;
 		if (!hasExtra && !duration) return;
-		const position = Number.isFinite(this.audio.el.currentTime) ? this.audio.el.currentTime : 0;
-		vds.reportPlayback({ position, duration, isPlaying: !this.audio.el.paused, deviceId: myDeviceId, ...extra }).catch(
-			() => {},
-		);
+		const el = this.audio.el;
+		const position = extra.position ?? (Number.isFinite(el.currentTime) ? el.currentTime : 0);
+		const playing = extra.isPlaying ?? !el.paused;
+		if (!document.hidden || hasExtra) {
+			vds.reportPlayback({ position, duration, isPlaying: playing, deviceId: myDeviceId }).catch(() => {});
+		}
+		this.reportToEngine(position, duration, playing);
+	}
+
+	/** Shares this device's playhead through the engine with the account's other devices. */
+	private reportToEngine(position: number, duration: number, playing: boolean) {
+		const bridge = this.bridge;
+		const status = this.lastEngineStatus;
+		const slotId = this.loadedSlotId;
+		if (!bridge || !slotId || !status || status.slotId !== slotId) return;
+		if (status.activeDeviceId && status.activeDeviceId !== myDeviceId) return;
+		bridge
+			.reportPlayback({ deviceId: myDeviceId, deviceName: myDeviceName, slotId, position, duration, playing })
+			.catch(() => {});
 	}
 
 	private startProgressReporting() {
 		this.stopProgressReporting();
 		this.progressTimer = setInterval(() => {
-			if (this.wantPlaying && !this.audio.el.paused && !document.hidden) this.reportProgress();
+			if (this.wantPlaying && !this.audio.el.paused) this.reportProgress();
 		}, PROGRESS_REPORT_MS);
 	}
 
@@ -1209,15 +1456,20 @@ export class AppController {
 	private bindAudioEvents() {
 		const el = this.audio.el;
 		const sync = () => this.syncTime();
-		el.addEventListener("timeupdate", sync);
+		el.addEventListener("timeupdate", () => this.onTimeUpdate());
 		el.addEventListener("progress", sync);
-		el.addEventListener("durationchange", sync);
-		el.addEventListener("loadedmetadata", sync);
+		el.addEventListener("durationchange", () => this.onTimeUpdate(true));
+		el.addEventListener("loadedmetadata", () => this.onTimeUpdate(true));
+		el.addEventListener("seeking", () => this.onTimeUpdate(true));
 		el.addEventListener("waiting", () => {
 			if (this.wantPlaying) store.set({ swarm: "buffering", playLabel: "Buffering..." });
 		});
 		el.addEventListener("playing", () => {
 			this.wantPlaying = true;
+			if (this.loadedSlotId) {
+				this.startedSlots.add(this.loadedSlotId);
+				this.streamRetries.delete(this.loadedSlotId);
+			}
 			store.set({ swarm: "live", playLabel: null, isPlaying: true });
 			this.recordPlayedSlot();
 			this.audio.setPlaybackState(true);
@@ -1225,7 +1477,7 @@ export class AppController {
 			this.reportProgress({ isPlaying: true });
 		});
 		el.addEventListener("pause", () => {
-			if (this.audio.transitioning || this.advancing) return;
+			if (this.audio.transitioning || this.advancing || this.switching) return;
 			if (el.ended || (el.duration && el.currentTime >= el.duration - 0.5)) return;
 			if (!this.wantPlaying) return;
 			// Paused by the browser or OS (e.g. headphones unplugged).
@@ -1236,12 +1488,46 @@ export class AppController {
 			if (!el.getAttribute("src")) return;
 			console.warn("Audio element error", el.error);
 			this.audio.transitioning = false;
-			if (this.wantPlaying) {
-				store.set({ swarm: "danger", playLabel: null });
-				this.toast("Playback error — skipping to the next track", "error");
-				void this.advance("Loading Next...");
-			}
+			if (!this.wantPlaying) return;
+			if (this.recoverStream()) return;
+			store.set({ swarm: "danger", playLabel: null });
+			this.toast("Playback error — skipping to the next track", "error");
+			void this.advance("Loading Next...");
 		});
+	}
+
+	private onTimeUpdate(force = false) {
+		this.syncTime();
+		const slotId = this.loadedSlotId;
+		const bridge = this.bridge;
+		if (!slotId || !bridge) return;
+		const now = performance.now();
+		if (!force && now - this.lastPlayheadSync < PLAYHEAD_SYNC_MS) return;
+		this.lastPlayheadSync = now;
+		bridge.setPlayhead(slotId, this.audio.el.currentTime || 0, this.audio.duration);
+		this.maybePreloadNext();
+	}
+
+	/**
+	 * A remote stream broke: retry once where it stopped (the link may have
+	 * dropped), then fetch the track whole instead of streaming it.
+	 */
+	private recoverStream(): boolean {
+		const bridge = this.bridge;
+		const slotId = this.loadedSlotId;
+		if (!bridge || bridge.kind !== "slave" || !slotId) return false;
+		const attempt = (this.streamRetries.get(slotId) ?? 0) + 1;
+		this.streamRetries.set(slotId, attempt);
+		const position = this.audio.el.currentTime || 0;
+		if (attempt === 1) {
+			this.toast("Stream interrupted — reconnecting to your desktop", "info");
+		} else if (attempt > 2 || !bridge.streamFailed(slotId, !this.startedSlots.has(slotId))) {
+			return false;
+		}
+		this.loadedSlotId = null;
+		store.set({ swarm: "buffering", playLabel: "Reconnecting..." });
+		void this.loadSlot(slotId, true, position);
+		return true;
 	}
 
 	private setupMediaSession() {
@@ -1265,13 +1551,12 @@ export class AppController {
 
 	private bindGlobalEvents() {
 		document.addEventListener("visibilitychange", () => {
+			// Progress reports keep running while hidden: other devices follow this playhead.
 			if (document.hidden) {
 				this.stopPolling();
-				this.stopProgressReporting();
 			} else {
 				void this.refreshStatus();
 				this.startPolling();
-				if (this.wantPlaying && !this.audio.el.paused) this.startProgressReporting();
 			}
 			this.syncEngineStatsPolling();
 		});
@@ -1311,6 +1596,7 @@ export class AppController {
 				default: {
 					const key = e.key.toLowerCase();
 					if (key === "m") this.toggleMute();
+					else if (key === "n") void this.nextRelease();
 					else if (key === "s") this.cycleShuffle();
 					else if (key === "r") this.cycleLoop();
 					else if (key === "f") void this.toggleFavoriteCurrentTrack();
@@ -1327,10 +1613,13 @@ export class AppController {
 	// ==================== Navigation ====================
 
 	switchTab(tab: TabId) {
+		const previous = store.get().activeTab;
 		store.set({ activeTab: tab });
 		if (tab === "tabHistory") void this.loadHistory(true);
 		else if (tab === "tabFavorites") void this.loadFavorites();
 		else if (tab === "tabReleases") void this.loadReleases(true);
+		// Likes and history move "liked only" / "unheard" pools while the tuner is closed.
+		else if (tab === "tabConstructor" && previous !== tab) void this.refreshTunerPreview();
 		this.syncEngineStatsPolling();
 	}
 
@@ -1665,93 +1954,279 @@ export class AppController {
 
 	// ==================== Radio tuner ====================
 
-	private setTuner(tuner: ConstructorFilter) {
+	private setTuner(tuner: StationFilter) {
 		store.set({ tuner });
 		this.scheduleTunerPreview();
 	}
 
+	private patchTuner(patch: Partial<StationFilter>) {
+		this.setTuner({ ...store.get().tuner, ...patch });
+	}
+
 	addTunerGroup() {
 		const tuner = store.get().tuner;
-		this.setTuner({ ...tuner, groups: [...tuner.groups, { operator: "OR", genres: [] }] });
+		if (tuner.groups.length >= STATION_LIMITS.groups) return;
+		this.patchTuner({ groups: [...tuner.groups, { operator: "OR", genres: [] }] });
 	}
 
 	removeTunerGroup(index: number) {
-		const tuner = store.get().tuner;
-		this.setTuner({ ...tuner, groups: tuner.groups.filter((_, i) => i !== index) });
+		this.patchTuner({ groups: store.get().tuner.groups.filter((_, i) => i !== index) });
 	}
 
 	setTunerGroupOperator(index: number, operator: "AND" | "OR") {
-		const tuner = store.get().tuner;
-		this.setTuner({ ...tuner, groups: tuner.groups.map((g, i) => (i === index ? { ...g, operator } : g)) });
+		this.patchTuner({ groups: store.get().tuner.groups.map((g, i) => (i === index ? { ...g, operator } : g)) });
 	}
 
+	/** Adds a genre to a group; an index past the last group starts a new one. */
 	addTunerGenre(index: number, genre: string) {
 		const tuner = store.get().tuner;
-		const group = tuner.groups[index];
-		if (!genre || !group || group.genres.includes(genre)) return;
-		this.setTuner({
-			...tuner,
-			groups: tuner.groups.map((g, i) => (i === index ? { ...g, genres: [...g.genres, genre] } : g)),
+		if (!genre) return;
+		const groups =
+			index < tuner.groups.length
+				? tuner.groups.map((g, i) => (i === index && !g.genres.includes(genre) ? { ...g, genres: [...g.genres, genre] } : g))
+				: [...tuner.groups, { operator: "OR" as const, genres: [genre] }];
+		this.patchTuner({ groups, excludeGenres: tuner.excludeGenres.filter((g) => g !== genre) });
+	}
+
+	removeTunerGenre(index: number, genre: string) {
+		this.patchTuner({
+			groups: store.get().tuner.groups.map((g, i) => (i === index ? { ...g, genres: g.genres.filter((x) => x !== genre) } : g)),
 		});
 	}
 
-	removeTunerGenre(index: number, genreIndex: number) {
+	/** Keeps only releases that also carry `genre`. */
+	narrowTunerTo(genre: string) {
 		const tuner = store.get().tuner;
-		this.setTuner({
-			...tuner,
-			groups: tuner.groups.map((g, i) => (i === index ? { ...g, genres: g.genres.filter((_, j) => j !== genreIndex) } : g)),
+		if (!canNarrow(tuner)) return;
+		this.patchTuner({
+			conjunction: "AND",
+			groups: [...tuner.groups.filter((g) => g.genres.length > 0), { operator: "OR", genres: [genre] }],
+			excludeGenres: tuner.excludeGenres.filter((g) => g !== genre),
 		});
+	}
+
+	excludeTunerGenre(genre: string) {
+		const tuner = store.get().tuner;
+		if (!genre || tuner.excludeGenres.includes(genre) || tuner.excludeGenres.length >= STATION_LIMITS.excludeGenres) return;
+		this.patchTuner({
+			excludeGenres: [...tuner.excludeGenres, genre],
+			groups: tuner.groups.map((g) => ({ ...g, genres: g.genres.filter((x) => x !== genre) })),
+		});
+	}
+
+	removeTunerExclusion(genre: string) {
+		this.patchTuner({ excludeGenres: store.get().tuner.excludeGenres.filter((g) => g !== genre) });
 	}
 
 	setTunerConjunction(conjunction: "AND" | "OR") {
-		this.setTuner({ ...store.get().tuner, conjunction });
+		this.patchTuner({ conjunction });
+	}
+
+	/** Adds comma-separated title words to the include or exclude list. */
+	addTunerTerms(field: "titleInclude" | "titleExclude", raw: string) {
+		const current = store.get().tuner[field];
+		const next = [...current];
+		for (const term of raw.split(/[,;|]/)) {
+			const clean = term.trim().replace(/\s+/g, " ").slice(0, STATION_LIMITS.termLength);
+			if (clean && !next.some((t) => t.toLowerCase() === clean.toLowerCase())) next.push(clean);
+		}
+		if (next.length === current.length) return;
+		const patch: Partial<StationFilter> = {};
+		patch[field] = next.slice(0, STATION_LIMITS.titleTerms);
+		this.patchTuner(patch);
+	}
+
+	removeTunerTerm(field: "titleInclude" | "titleExclude", term: string) {
+		const patch: Partial<StationFilter> = {};
+		patch[field] = store.get().tuner[field].filter((t) => t !== term);
+		this.patchTuner(patch);
+	}
+
+	toggleTunerFlag(flag: "likedOnly" | "unplayedOnly") {
+		const patch: Partial<StationFilter> = {};
+		patch[flag] = !store.get().tuner[flag];
+		this.patchTuner(patch);
 	}
 
 	setTunerYear(which: "from" | "to", raw: string) {
 		const parsed = raw ? parseInt(raw, 10) : NaN;
-		const value = Number.isFinite(parsed) ? parsed : null;
-		const tuner = store.get().tuner;
-		this.setTuner(which === "from" ? { ...tuner, yearFrom: value } : { ...tuner, yearTo: value });
+		const value = Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+		this.patchTuner(which === "from" ? { yearFrom: value } : { yearTo: value });
+	}
+
+	toggleTunerDecade(decade: number) {
+		const { yearFrom, yearTo } = store.get().tuner;
+		this.patchTuner(toggleDecade(decade, yearFrom, yearTo));
 	}
 
 	clearTunerYears() {
-		this.setTuner({ ...store.get().tuner, yearFrom: null, yearTo: null });
+		this.patchTuner({ yearFrom: null, yearTo: null });
 	}
 
 	resetTuner() {
+		store.set({ tunerPresetId: null });
 		this.setTuner(emptyTuner());
 	}
 
-	private scheduleTunerPreview() {
+	/** Puts the station that is playing back into the tuner. */
+	revertTuner() {
+		const playing = activeStation(store.get().activeFilter);
+		store.set({ tunerPresetId: findPreset(store.get().presets, playing)?.id ?? null });
+		this.setTuner(playing);
+	}
+
+	/** Debounced; fetched only while the tuner is on screen. */
+	private scheduleTunerPreview(delayMs = 220) {
 		if (this.tunerTimer) clearTimeout(this.tunerTimer);
-		this.tunerTimer = setTimeout(async () => {
-			const tuner = store.get().tuner;
-			try {
-				const { count } = await vds.countFilter(tuner);
-				if (store.get().tuner === tuner) store.set({ tunerCount: count ?? 0 });
-			} catch (err) {
-				console.error("Preview error", err);
-			}
-		}, 150);
+		this.tunerTimer = null;
+		if (store.get().activeTab !== "tabConstructor") return;
+		store.set({ tunerPreviewLoading: true });
+		this.tunerTimer = setTimeout(() => void this.refreshTunerPreview(), delayMs);
+	}
+
+	/** Count, sample and leading genres of the tuner's station; also deals a new sample. */
+	async refreshTunerPreview() {
+		if (this.tunerTimer) clearTimeout(this.tunerTimer);
+		this.tunerTimer = null;
+		const seq = ++this.tunerPreviewSeq;
+		store.set({ tunerPreviewLoading: true });
+		try {
+			const preview = await vds.previewFilter(store.get().tuner, TUNER_SAMPLE_SIZE);
+			if (seq === this.tunerPreviewSeq) store.set({ tunerPreview: preview, tunerPreviewLoading: false });
+		} catch (err) {
+			console.warn("Tuner preview error", err);
+			if (seq === this.tunerPreviewSeq) store.set({ tunerPreviewLoading: false });
+		}
+	}
+
+	private async loadPresets() {
+		try {
+			const { presets } = await vds.listPresets();
+			store.set({ presets: presets ?? [] });
+		} catch (err) {
+			console.warn("Presets load error", err);
+		}
+	}
+
+	private storePreset(preset: StationPreset) {
+		store.set((s) => ({
+			presets: [...s.presets.filter((p) => p.id !== preset.id), preset].sort((a, b) =>
+				a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
+			),
+		}));
+	}
+
+	loadPresetIntoTuner(id: number) {
+		const preset = store.get().presets.find((p) => p.id === id);
+		if (!preset) return;
+		store.set({ tunerPresetId: id });
+		this.setTuner(normalizeStationFilter(preset.filter));
+	}
+
+	/** Saves the tuner under `name`; a preset that already has the name is replaced. */
+	async savePreset(name: string): Promise<boolean> {
+		const clean = cleanPresetName(name);
+		if (!clean) return false;
+		const { tuner, presets } = store.get();
+		const existing = presets.find((p) => p.name.toLowerCase() === clean.toLowerCase());
+		try {
+			const { preset } = existing ? await vds.updatePreset(existing.id, { filter: tuner }) : await vds.createPreset(clean, tuner);
+			this.storePreset(preset);
+			store.set({ tunerPresetId: preset.id });
+			this.toast(existing ? `Updated “${preset.name}”` : `Saved “${preset.name}”`, "success");
+			return true;
+		} catch (err) {
+			this.toast(errorMessage(err), "error");
+			return false;
+		}
+	}
+
+	async updatePresetFromTuner(id: number) {
+		try {
+			const { preset } = await vds.updatePreset(id, { filter: store.get().tuner });
+			this.storePreset(preset);
+			this.toast(`Updated “${preset.name}”`, "success");
+		} catch (err) {
+			this.toast(errorMessage(err), "error");
+		}
+	}
+
+	async renamePreset(id: number, name: string): Promise<boolean> {
+		const clean = cleanPresetName(name);
+		if (!clean) return false;
+		try {
+			const { preset } = await vds.updatePreset(id, { name: clean });
+			this.storePreset(preset);
+			return true;
+		} catch (err) {
+			this.toast(errorMessage(err), "error");
+			return false;
+		}
+	}
+
+	async deletePreset(id: number) {
+		const preset = store.get().presets.find((p) => p.id === id);
+		if (!preset) return;
+		const ok = await this.confirm({
+			title: "Delete Preset?",
+			message: `“${preset.name}” will be removed from your saved stations. What is playing now does not change.`,
+			confirmLabel: "Delete",
+		});
+		if (!ok) return;
+		try {
+			await vds.deletePreset(id);
+			store.set((s) => ({
+				presets: s.presets.filter((p) => p.id !== id),
+				tunerPresetId: s.tunerPresetId === id ? null : s.tunerPresetId,
+			}));
+			this.toast(`Deleted “${preset.name}”`);
+		} catch (err) {
+			this.toast(errorMessage(err), "error");
+		}
+	}
+
+	/** Switches to a saved station right away. */
+	async tuneToPreset(id: number) {
+		const preset = store.get().presets.find((p) => p.id === id);
+		if (!preset) return;
+		store.set({ tunerPresetId: id });
+		this.setTuner(normalizeStationFilter(preset.filter));
+		await this.applyStation(preset.filter, false);
+	}
+
+	/** Back to the whole catalog. */
+	async tuneToAllReleases() {
+		store.set({ tunerPresetId: null });
+		this.setTuner(emptyTuner());
+		await this.applyStation(emptyTuner(), false);
 	}
 
 	async applyTuner() {
-		const tuner = store.get().tuner;
+		await this.applyStation(store.get().tuner, true);
+	}
+
+	private async applyStation(filter: StationFilter, showPlayer: boolean) {
+		if (store.get().tunerApplying) return;
+		const name = findPreset(store.get().presets, filter)?.name;
+		if (stationFilterKey(filter) === stationFilterKey(activeStation(store.get().activeFilter))) {
+			this.toast(name ? `Already tuned to “${name}”` : "This station is already playing");
+			if (showPlayer) this.switchTab("tabPlayer");
+			return;
+		}
 		store.set({ tunerApplying: true });
 		try {
-			await vds.saveFilterSettings(tuner);
-			const res = await vds.applyFilter(tuner);
+			const res = await vds.applyFilter(filter);
 			if (res.currentFilter) store.set({ activeFilter: res.currentFilter });
 			if (this.bridge) {
 				await this.skipAfterQueueChange("Loading Next...").catch((err) => console.warn("Retune skip failed", err));
 			} else {
 				await this.refreshStatus();
 			}
-			this.toast("Radio station filter applied", "success");
-			this.switchTab("tabPlayer");
+			this.toast(name ? `Tuned to “${name}”` : "Radio station filter applied", "success");
+			if (showPlayer) this.switchTab("tabPlayer");
 		} catch (err) {
-			console.error("Apply constructor error", err);
-			this.toast("Failed to apply filter", "error");
+			console.error("Apply station error", err);
+			this.toast(err instanceof ApiError && err.status === 400 ? "No releases match this station" : "Failed to apply filter", "error");
 		} finally {
 			store.set({ tunerApplying: false });
 		}

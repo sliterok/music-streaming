@@ -1,3 +1,5 @@
+import type { StationFilter } from "./station-filter.ts";
+
 export type ReleaseStatus = "active" | "banned" | "dead";
 export type ShuffleMode = "radio" | "release_shuffle" | "sequential";
 export type LoopMode = "off" | "release" | "track";
@@ -31,6 +33,8 @@ export interface ActiveFilterState {
 	genreMode: "AND" | "OR";
 	yearFrom: number | null;
 	yearTo: number | null;
+	/** The complete station definition; the fields above are its genre/era subset for older clients. */
+	station: StationFilter;
 }
 
 /** A catalog row as stored on the VDS. */
@@ -201,6 +205,41 @@ export interface EngineEvents {
 	discoveredFiles: Array<{ torrentId: number; files: AudioFileEntry[] }>;
 }
 
+/** What the playing device last told the engine about its playhead. */
+export interface PlaybackReport {
+	deviceId: string;
+	deviceName?: string;
+	slotId: number | null;
+	/** Seconds into the track. */
+	position: number;
+	duration: number;
+	playing: boolean;
+}
+
+/**
+ * Shared playhead of the account's current track, as the engine last heard it.
+ * `position` is already advanced to the moment the status was produced, so a
+ * receiver only extrapolates from when it got the status (no clock sync needed).
+ */
+export interface PlaybackSnapshot {
+	slotId: number;
+	position: number;
+	duration: number;
+	playing: boolean;
+	deviceId: string | null;
+	deviceName: string | null;
+	/** Milliseconds since the playing device last reported. */
+	ageMs: number;
+}
+
+/** Size and type of a slot's audio file, for ranged streaming to remote devices. */
+export interface TrackInfo {
+	slotId: number;
+	size: number;
+	mime: string;
+	name: string;
+}
+
 /** Snapshot returned by the local engine (`GET /status`) and pushed to slaves. */
 export interface EngineStatus {
 	slotId: number | null;
@@ -231,6 +270,8 @@ export interface EngineStatus {
 	lastError: string | null;
 	activeDeviceId: string | null;
 	activeDeviceName: string | null;
+	/** Playhead of the current slot; null until a device reports playing it. */
+	playback: PlaybackSnapshot | null;
 	events: EngineEvents;
 }
 

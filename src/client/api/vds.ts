@@ -1,3 +1,4 @@
+import type { FilterPreview, GenreCount, StationFilter, StationPreset } from "../../shared/station-filter.ts";
 import type {
 	ActiveFilterState,
 	AudioFileEntry,
@@ -5,7 +6,6 @@ import type {
 	AuthMePayload,
 	DemoStatus,
 	FavoriteItem,
-	GenreConstructorQuery,
 	IceServersPayload,
 	PagedHistory,
 	PagedReleases,
@@ -69,6 +69,8 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 const post = <T>(path: string, body: unknown = {}) => request<T>(path, { method: "POST", body: JSON.stringify(body) });
+const put = <T>(path: string, body: unknown = {}) => request<T>(path, { method: "PUT", body: JSON.stringify(body) });
+const del = <T>(path: string) => request<T>(path, { method: "DELETE" });
 
 export interface CatalogPickResult {
 	releases: ReleaseItem[];
@@ -77,6 +79,7 @@ export interface CatalogPickResult {
 
 export interface FiltersPayload {
 	genres: string[];
+	genreCounts?: GenreCount[];
 	years: number[];
 	currentFilter: ActiveFilterState;
 }
@@ -87,10 +90,8 @@ export interface PrevHistoryPayload {
 	release: ReleaseRef;
 }
 
-export interface ConstructorFilter extends GenreConstructorQuery {
-	yearFrom: number | null;
-	yearTo: number | null;
-}
+/** The tuner's working copy of a station; groups may still be empty while being edited. */
+export type ConstructorFilter = StationFilter;
 
 export const vds = {
 	getConfig: () => request<PublicAppConfig>("/api/config"),
@@ -107,21 +108,18 @@ export const vds = {
 	getStatus: () => request<DemoStatus>("/api/status"),
 	pickCatalog: (body: { limit: number; excludeIds: number[] }) => post<CatalogPickResult>("/api/catalog/pick", body),
 	getFilters: () => request<FiltersPayload>("/api/filters"),
-	countFilter: (filter: ConstructorFilter) =>
-		post<{ count: number }>("/api/filter/count", {
-			genreConstructor: filter,
-			yearFrom: filter.yearFrom,
-			yearTo: filter.yearTo,
-		}),
-	applyFilter: (filter: ConstructorFilter) =>
-		post<{ success: boolean; matchingCount: number; currentFilter: ActiveFilterState }>("/api/filter", {
-			genreConstructor: filter,
-			yearFrom: filter.yearFrom,
-			yearTo: filter.yearTo,
-		}),
+	previewFilter: (filter: StationFilter, sampleSize: number) =>
+		post<FilterPreview>("/api/filter/preview", { station: filter, sampleSize }),
+	applyFilter: (filter: StationFilter) =>
+		post<{ success: boolean; matchingCount: number; currentFilter: ActiveFilterState }>("/api/filter", { station: filter }),
+
+	listPresets: () => request<{ presets: StationPreset[] }>("/api/presets"),
+	createPreset: (name: string, filter: StationFilter) => post<{ preset: StationPreset }>("/api/presets", { name, filter }),
+	updatePreset: (id: number, patch: { name?: string; filter?: StationFilter }) =>
+		put<{ preset: StationPreset }>(`/api/presets/${id}`, patch),
+	deletePreset: (id: number) => del<{ success: boolean }>(`/api/presets/${id}`),
 
 	getUserSettings: () => request<UserSettingsRow>("/api/user/settings"),
-	saveFilterSettings: (filter: ConstructorFilter) => post<UserSettingsRow>("/api/user/settings", { filter_json: filter }),
 	reportPlayback: (body: {
 		volume?: number;
 		position?: number;

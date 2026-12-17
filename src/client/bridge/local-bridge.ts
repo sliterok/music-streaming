@@ -4,6 +4,7 @@ import type {
 	EngineStatus,
 	LocalHealthPayload,
 	MasterRelayStatus,
+	PlaybackReport,
 	ReleaseFilesPayload,
 	ReleaseRef,
 	SeedingConfig,
@@ -103,20 +104,34 @@ export class LocalBridge implements EngineBridge {
 	enqueueCandidates = (body: RpcParams["candidates"]) => this.call<EngineStatus>("/candidates", body);
 	setModes = (body: RpcParams["modes"]) => this.call<EngineStatus>("/modes", body);
 	skip = () => this.call<EngineStatus>("/skip", {});
+	skipRelease = () => this.call<EngineStatus>("/skip-release", {});
 	play = (body: RpcParams["play"]) => this.call<EngineStatus>("/play", body);
 	inspect = (release: ReleaseRef) => this.call<ReleaseFilesPayload>("/inspect", { release });
 	ack = async (body: RpcParams["ack"]) => {
 		await this.call<unknown>("/ack", body);
 	};
 	claim = (body: RpcParams["claim"]) => this.call<EngineStatus>("/player/claim", body);
+	reportPlayback = async (report: PlaybackReport) => {
+		await this.call<unknown>("/player/progress", report);
+	};
 
 	streamUrl(slotId: number): string {
 		return this.withToken(`/stream?slotId=${slotId}`);
 	}
 
+	// Audio comes from 127.0.0.1: the engine's own prefetching is all that is needed.
 	resolveTrackUrl = async (slotId: number) => this.streamUrl(slotId);
-	prefetchTrack(): void {}
+	preloadTrack(): boolean {
+		return false;
+	}
+	isPreloaded(): boolean {
+		return true;
+	}
 	retainTracks(): void {}
+	setPlayhead(): void {}
+	streamFailed(): boolean {
+		return false;
+	}
 
 	resolveCoverUrl = async (status: EngineStatus) => {
 		if (!status.slotId) return null;

@@ -11,7 +11,7 @@
     "start:local": "bun src/engine/local-server.ts",
     "import": "node src/server/import-magnets.ts",
     "typecheck": "bun scripts/preBuild.ts --if-missing && tsc --noEmit -p tsconfig.json",
-    "test": "bun test",
+    "test": "bun test --isolate",
     "check": "pnpm run typecheck && pnpm run test && pnpm run build",
     "desktop:prepare": "electrobun prepare",
     "desktop:dev": "electrobun dev",

@@ -11,7 +11,8 @@ import {
 	verifyOAuthState,
 	verifyUserSessionToken,
 } from "../src/server/signaling.ts";
-import type { AuthMePayload, UserProfile } from "../src/shared/types.ts";
+import type { FilterPreview, StationPreset } from "../src/shared/station-filter.ts";
+import type { ActiveFilterState, AuthMePayload, DemoStatus, UserProfile } from "../src/shared/types.ts";
 
 const server = createVdsHttpServer();
 let base = "";
@@ -187,5 +188,136 @@ describe("catalog", () => {
 			).json()) as { releases: Array<{ id: number }> };
 		expect((await pick([])).releases).toHaveLength(2);
 		expect((await pick(ids)).releases.length).toBeGreaterThan(0);
+	});
+});
+
+describe("stations", () => {
+	const ids: Record<string, number> = {};
+	let guest = "";
+
+	async function api<T = unknown>(path: string, init: { method?: string; body?: unknown; as?: string } = {}) {
+		const res = await fetch(`${base}${path}`, {
+			method: init.method ?? (init.body === undefined ? "GET" : "POST"),
+			headers: { "Content-Type": "application/json", "x-user-id": init.as ?? guest },
+			body: init.body === undefined ? undefined : JSON.stringify(init.body),
+		});
+		return { status: res.status, body: (await res.json()) as T };
+	}
+	const count = async (station: Record<string, unknown>) =>
+		(await api<{ count: number }>("/api/filter/count", { body: { station } })).body.count;
+	const newGuest = async () => String(((await (await fetch(`${base}/api/auth/me`)).json()) as AuthMePayload).user?.id);
+
+	beforeAll(async () => {
+		guest = await newGuest();
+		const insert = db.prepare(
+			"INSERT INTO torrents (title, magnet, genre, year, year_start, year_end, status) VALUES (?, ?, ?, ?, ?, ?, 'active')",
+		);
+		const rows: Array<[string, string | null, number]> = [
+			["Zeta Artist - Night Shift", "Zetawave, Zetadub", 1994],
+			["Zeta Artist - Night Shift (Live)", "Zetawave", 1996],
+			["Кино - Группа крови", "Zetawave, Zetarock", 1988],
+			["Other - Daylight", "Zetadub", 2004],
+			["Nameless - Untagged", null, 1995],
+		];
+		rows.forEach(([title, genre, year], i) => {
+			insert.run(title, `magnet:?xt=urn:btih:${String(i).padStart(40, "f")}`, genre, year, year, year);
+			ids[title] = (db.prepare("SELECT id FROM torrents WHERE title = ?").get(title) as { id: number }).id;
+		});
+	});
+
+	test("genre groups, exclusions, eras and title words shape the pool", async () => {
+		expect(await count({ groups: [{ genres: ["Zetawave"] }] })).toBe(3);
+		expect(await count({ groups: [{ genres: ["Zetawave"] }], excludeGenres: ["Zetadub"] })).toBe(2);
+		// Untagged releases survive genre exclusions.
+		expect(await count({ titleInclude: ["Untagged"], excludeGenres: ["Zetadub"] })).toBe(1);
+		expect(await count({ groups: [{ genres: ["Zetawave"] }], titleExclude: ["live"] })).toBe(2);
+		expect(await count({ titleInclude: ["zeta artist"] })).toBe(2);
+		// SQLite only folds ASCII case: a lowercase Cyrillic word still finds the capitalized title.
+		expect(await count({ titleInclude: ["кино"] })).toBe(1);
+		expect(await count({ groups: [{ operator: "AND", genres: ["Zetawave", "Zetadub"] }] })).toBe(1);
+		expect(await count({ conjunction: "AND", groups: [{ genres: ["Zetawave"] }, { genres: ["Zetarock"] }] })).toBe(1);
+		expect(await count({ groups: [{ genres: ["Zetawave"] }], yearFrom: 1990, yearTo: 1999 })).toBe(2);
+		// Older clients send genre groups and an era without the `station` wrapper.
+		const legacy = await api<{ count: number }>("/api/filter/count", {
+			body: { genreConstructor: { conjunction: "AND", groups: [{ operator: "OR", genres: ["Zetadub"] }] }, yearFrom: 2000 },
+		});
+		expect(legacy.body.count).toBe(1);
+	});
+
+	test("the preview counts, samples and suggests genres to narrow by", async () => {
+		const { body } = await api<FilterPreview>("/api/filter/preview", {
+			body: { station: { groups: [{ genres: ["Zetawave"] }] }, sampleSize: 2 },
+		});
+		expect(body.count).toBe(3);
+		expect(body.sample).toHaveLength(2);
+		const pool = [ids["Zeta Artist - Night Shift"], ids["Zeta Artist - Night Shift (Live)"], ids["Кино - Группа крови"]];
+		for (const release of body.sample) expect(pool).toContain(release.id);
+		expect(body.topGenres).toEqual([
+			{ genre: "Zetadub", count: 1 },
+			{ genre: "Zetarock", count: 1 },
+		]);
+		const genres = (await api<{ genreCounts: Array<{ genre: string; count: number }> }>("/api/filters")).body.genreCounts;
+		expect(genres).toEqual(expect.arrayContaining([{ genre: "Zetawave", count: 3 }]));
+	});
+
+	test("liked-only and unheard-only follow the listener; a fully heard station replays", async () => {
+		const liked = ids["Other - Daylight"] as number;
+		const heard = ids["Zeta Artist - Night Shift"] as number;
+		await api("/api/user/favorites/release", { body: { id: liked } });
+		expect(await count({ groups: [{ genres: ["Zetadub"] }], likedOnly: true })).toBe(1);
+
+		const unheard = { groups: [{ genres: ["Zetadub"] }], unplayedOnly: true };
+		expect(await count(unheard)).toBe(2);
+		const play = (torrentId: number, title: string) =>
+			api("/api/user/history", { body: { torrent_id: torrentId, title, filename: "01.mp3", genre: "Zetadub", year_start: 2000, year_end: 2000 } });
+		await play(heard, "Zeta Artist - Night Shift");
+		expect(await count(unheard)).toBe(1);
+		// Another listener's history is theirs alone.
+		expect(await api<{ count: number }>("/api/filter/count", { body: { station: unheard }, as: await newGuest() })).toMatchObject({
+			body: { count: 2 },
+		});
+
+		const applied = await api<{ currentFilter: ActiveFilterState }>("/api/filter", { body: { station: unheard } });
+		expect(applied.status).toBe(200);
+		expect(applied.body.currentFilter.station).toMatchObject({ unplayedOnly: true, groups: [{ operator: "OR", genres: ["Zetadub"] }] });
+		expect((await api<DemoStatus>("/api/status")).body.currentFilter.station.unplayedOnly).toBe(true);
+
+		const pick = async () =>
+			(await api<{ releases: Array<{ id: number }> }>("/api/catalog/pick", { body: { limit: 5, excludeIds: [] } })).body.releases
+				.map((r) => r.id)
+				.sort();
+		expect(await pick()).toEqual([liked]);
+		await play(liked, "Other - Daylight");
+		expect(await pick()).toEqual([heard, liked].sort());
+
+		expect((await api("/api/filter", { body: { station: { titleInclude: ["no such words anywhere"] } } })).status).toBe(400);
+	});
+
+	test("presets are per listener, uniquely named and editable", async () => {
+		const filter = { groups: [{ genres: ["Zetawave"] }], titleExclude: ["live"] };
+		const created = await api<{ preset: StationPreset }>("/api/presets", { body: { name: "  Night   drive ", filter } });
+		expect(created.status).toBe(200);
+		expect(created.body.preset).toMatchObject({ name: "Night drive", filter: { titleExclude: ["live"], likedOnly: false } });
+		const id = created.body.preset.id;
+
+		expect((await api("/api/presets", { body: { name: "night DRIVE", filter } })).status).toBe(409);
+		expect((await api("/api/presets", { body: { name: "   ", filter } })).status).toBe(400);
+		await api("/api/presets", { body: { name: "Afternoon", filter: { yearFrom: 2000 } } });
+
+		const renamed = await api<{ preset: StationPreset }>(`/api/presets/${id}`, { method: "PUT", body: { name: "Late night" } });
+		expect(renamed.body.preset).toMatchObject({ id, name: "Late night", filter: { titleExclude: ["live"] } });
+		const retuned = await api<{ preset: StationPreset }>(`/api/presets/${id}`, { method: "PUT", body: { filter: { likedOnly: true } } });
+		expect(retuned.body.preset).toMatchObject({ name: "Late night", filter: { likedOnly: true, groups: [] } });
+		expect((await api(`/api/presets/${id}`, { method: "PUT", body: { name: "afternoon" } })).status).toBe(409);
+
+		const listed = (await api<{ presets: StationPreset[] }>("/api/presets")).body.presets.map((p) => p.name);
+		expect(listed).toEqual(["Afternoon", "Late night"]);
+
+		const stranger = await newGuest();
+		expect((await api<{ presets: StationPreset[] }>("/api/presets", { as: stranger })).body.presets).toEqual([]);
+		expect((await api(`/api/presets/${id}`, { method: "DELETE", as: stranger })).status).toBe(404);
+		expect((await api(`/api/presets/${id}`, { method: "DELETE" })).status).toBe(200);
+		expect((await api(`/api/presets/${id}`, { method: "DELETE" })).status).toBe(404);
+		expect((await api<{ presets: StationPreset[] }>("/api/presets")).body.presets.map((p) => p.name)).toEqual(["Afternoon"]);
 	});
 });

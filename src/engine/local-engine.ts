@@ -1,5 +1,6 @@
 import path from "node:path";
 import MemoryChunkStore from "memory-chunk-store";
+import mime from "mime-types";
 import * as mm from "music-metadata";
 import WebTorrent, { type Torrent, type TorrentFile, type TorrentWire } from "webtorrent";
 import {
@@ -9,6 +10,8 @@ import {
 	type EngineStatus,
 	type EngineSummaryStats,
 	type LoopMode,
+	type PlaybackReport,
+	type PlaybackSnapshot,
 	type ReleaseFilesPayload,
 	type ReleaseRef,
 	type SeedingConfig,
@@ -17,6 +20,7 @@ import {
 	type SlotSummary,
 	type TorrentEntryStats,
 	type TorrentRole,
+	type TrackInfo,
 	type TrayStats,
 } from "../shared/types.ts";
 import { SettingsStore, sanitizeSeedingConfig } from "./settings-store.ts";
@@ -39,6 +43,19 @@ const RETIRE_GRACE_MS = 20_000;
 const UPLOAD_SLOTS = 10;
 const COVER_CACHE_LIMIT = 150;
 const UPLOAD_POLICY_INTERVAL_MS = 3_000;
+/** A prefetched (not yet playing) file is downloaded whole only up to this size... */
+const NEXT_FULL_PREFETCH_MAX_BYTES = 64 * 1024 * 1024;
+/** ...larger ones (long mixes) only get their head, so a skip wastes little. */
+const NEXT_HEAD_PREFETCH_BYTES = 12 * 1024 * 1024;
+/** A "playing" report older than this means the device went quiet. */
+const PLAYBACK_REPORT_STALE_MS = 20_000;
+
+export function audioMimeType(filename: string): string {
+	return mime.lookup(filename) || "audio/mpeg";
+}
+
+/** How much of a slot's file to fetch from the swarm before it is playing. */
+type SelectionScope = "full" | "head";
 
 export interface CoverArt {
 	mime: string;
@@ -147,11 +164,19 @@ export class LocalP2PEngine {
 
 	private candidateQueue: ReleaseRef[] = [];
 	private readonly releaseFilesPlayed = new Set<string>();
-	shuffleMode: ShuffleMode = "radio";
+	/** Shuffle off: releases play track by track, in order. */
+	shuffleMode: ShuffleMode = "sequential";
 	loopMode: LoopMode = "off";
 
-	private isPrefetching = false;
+	/**
+	 * Bumped whenever the upcoming track stops being valid (station retuned,
+	 * shuffle changed, another release chosen). A prefetch started under an
+	 * older epoch is retired when it lands instead of becoming "next".
+	 */
+	private queueEpoch = 0;
+	private prefetch: { epoch: number; promise: Promise<EngineSlot | null> } | null = null;
 	private loadingCurrentPromise: Promise<EngineSlot | null> | null = null;
+	private playback: { report: PlaybackReport; at: number } | null = null;
 	isDestroyed = false;
 	lastError: string | null = null;
 
@@ -214,10 +239,7 @@ export class LocalP2PEngine {
 
 		if (options.replace) {
 			this.candidateQueue = [];
-			if (this.nextSlot) {
-				this.retireSlot(this.nextSlot);
-				this.nextSlot = null;
-			}
+			this.invalidateNext();
 		}
 
 		const existingKeys = new Set(this.candidateQueue.map((r) => this.releaseKey(r)));
@@ -241,7 +263,8 @@ export class LocalP2PEngine {
 				this.lastError = err.message;
 				console.warn("[Local Engine] Initial slot load failed:", err.message);
 			});
-		} else if (this.currentSlot && !this.nextSlot && !this.isPrefetching) {
+		} else if (this.currentSlot && !options.replace) {
+			// A replaced queue (new station, ban) is followed by a move to another release.
 			this.prefetchNext();
 		}
 
@@ -254,11 +277,14 @@ export class LocalP2PEngine {
 			this.shuffleMode = modes.shuffleMode;
 			shuffleChanged = true;
 		}
+		const releaseLoopBefore = this.loopMode === "release";
 		if (isLoopMode(modes.loopMode)) this.loopMode = modes.loopMode;
+		const releaseLoopToggled = releaseLoopBefore !== (this.loopMode === "release");
 
-		if (shuffleChanged && this.nextSlot) {
-			this.retireSlot(this.nextSlot);
-			this.nextSlot = null;
+		// The prefetched track was picked under the old rules (a shuffle change, or
+		// release-loop deciding what follows the last track).
+		if (shuffleChanged || (releaseLoopToggled && this.shuffleMode !== "radio")) {
+			this.invalidateNext();
 			this.prefetchNext();
 		}
 		return this.getStatus();
@@ -268,9 +294,75 @@ export class LocalP2PEngine {
 		const id = typeof input.deviceId === "string" ? input.deviceId.slice(0, 80) : "";
 		if (id) {
 			const name = typeof input.deviceName === "string" ? input.deviceName.slice(0, 80) : "Unknown device";
+			const handover = this.activeDevice?.id !== id;
 			this.activeDevice = { id, name, since: Date.now() };
+			// The newcomer resumes at the account's playhead. Hand the report over at once so the
+			// other devices follow it, instead of mistaking the old report for their own until
+			// the newcomer's first report arrives.
+			const pb = this.playback;
+			if (handover && pb) {
+				const elapsed = pb.report.playing ? Math.min(Date.now() - pb.at, PLAYBACK_REPORT_STALE_MS) / 1000 : 0;
+				const { duration } = pb.report;
+				const position = duration > 0 ? Math.min(pb.report.position + elapsed, duration) : pb.report.position + elapsed;
+				this.playback = { report: { ...pb.report, deviceId: id, deviceName: name, position }, at: Date.now() };
+			}
 		}
 		return this.getStatus();
+	}
+
+	/**
+	 * Moves the shared playhead. Only the device that holds playback may do so,
+	 * so a late report from a device that just lost it cannot rewind the others.
+	 */
+	reportPlayback(input: unknown): { ok: true } {
+		const r = (typeof input === "object" && input !== null ? input : {}) as Record<string, unknown>;
+		const deviceId = typeof r.deviceId === "string" ? r.deviceId.slice(0, 80) : "";
+		const slotId = toNullableInt(r.slotId);
+		const position = Number(r.position);
+		const duration = Number(r.duration);
+		if (!deviceId || !slotId || !Number.isFinite(position) || position < 0) return { ok: true };
+		if (this.activeDevice && this.activeDevice.id !== deviceId) return { ok: true };
+		this.playback = {
+			report: {
+				deviceId,
+				deviceName: typeof r.deviceName === "string" ? r.deviceName.slice(0, 80) : undefined,
+				slotId,
+				position,
+				duration: Number.isFinite(duration) && duration > 0 ? duration : 0,
+				playing: r.playing === true,
+			},
+			at: Date.now(),
+		};
+		return { ok: true };
+	}
+
+	private playbackSnapshot(slot: EngineSlot | null): PlaybackSnapshot | null {
+		const pb = this.playback;
+		if (!slot || !pb || pb.report.slotId !== slot.id) return null;
+		const ageMs = Date.now() - pb.at;
+		const fresh = ageMs < PLAYBACK_REPORT_STALE_MS;
+		const { duration } = pb.report;
+		let position = pb.report.playing ? pb.report.position + Math.min(ageMs, PLAYBACK_REPORT_STALE_MS) / 1000 : pb.report.position;
+		if (duration > 0) position = Math.min(position, duration);
+		const deviceId = pb.report.deviceId;
+		return {
+			slotId: slot.id,
+			position,
+			duration,
+			playing: pb.report.playing && fresh && (duration <= 0 || position < duration),
+			deviceId,
+			deviceName: pb.report.deviceName ?? (this.activeDevice?.id === deviceId ? this.activeDevice.name : null),
+			ageMs,
+		};
+	}
+
+	/** Drops the prefetched track and any prefetch still in flight. */
+	private invalidateNext() {
+		this.queueEpoch++;
+		if (this.nextSlot) {
+			this.retireSlot(this.nextSlot);
+			this.nextSlot = null;
+		}
 	}
 
 	// ==================== Slot lifecycle ====================
@@ -281,11 +373,14 @@ export class LocalP2PEngine {
 
 		this.loadingCurrentPromise = (async () => {
 			try {
-				const slot = await this.prepareNextSlot();
-				this.currentSlot = slot;
-				this.lastError = null;
-				if (slot?.filename) this.releaseFilesPlayed.add(slot.filename);
-				this.refreshUploadPolicies();
+				const slot = await this.prepareNextSlot(1, "full");
+				if (!slot) return this.currentSlot;
+				if (this.currentSlot && this.currentSlot !== slot) {
+					// Something else became current meanwhile (e.g. an explicit play).
+					this.retireSlot(slot);
+					return this.currentSlot;
+				}
+				this.makeCurrent(slot);
 				this.prefetchNext();
 				return slot;
 			} finally {
@@ -296,50 +391,82 @@ export class LocalP2PEngine {
 		return await this.loadingCurrentPromise;
 	}
 
+	/** Promotes a slot to "playing": its whole file is now wanted from the swarm. */
+	private makeCurrent(slot: EngineSlot) {
+		this.currentSlot = slot;
+		this.lastError = null;
+		if (slot.filename) this.releaseFilesPlayed.add(slot.filename);
+		this.selectFile(slot.torrent, slot.file, "full");
+		this.refreshUploadPolicies();
+	}
+
 	prefetchNext() {
-		if (this.isDestroyed || this.isPrefetching || this.nextSlot) return;
+		if (this.isDestroyed || this.nextSlot || !this.currentSlot) return;
+		const epoch = this.queueEpoch;
+		if (this.prefetch?.epoch === epoch) return;
 		if (this.shuffleMode === "radio" && this.candidateQueue.length === 0) return;
 
-		this.isPrefetching = true;
-		this.prepareNextSlot()
+		const promise = this.prepareNextSlot(1, "head");
+		this.prefetch = { epoch, promise };
+		promise
 			.then((slot) => {
 				if (this.isDestroyed || !slot) return;
-				if (!this.currentSlot) {
-					this.currentSlot = slot;
-					this.refreshUploadPolicies();
-					this.prefetchNext();
-				} else if (!this.nextSlot) {
-					this.nextSlot = slot;
-					this.refreshUploadPolicies();
-					console.log(`[Local Prefetch Ready] ${slot.title} -> ${slot.filename}`);
-				} else {
+				if (epoch !== this.queueEpoch || this.nextSlot || !this.currentSlot) {
 					this.retireSlot(slot);
+					return;
 				}
+				this.nextSlot = slot;
+				this.refreshUploadPolicies();
+				console.log(`[Local Prefetch Ready] ${slot.title} -> ${slot.filename}`);
 			})
 			.catch((err: Error) => {
 				console.warn("[Local Prefetch Skipped]", err.message);
 			})
 			.finally(() => {
-				this.isPrefetching = false;
+				if (this.prefetch?.promise === promise) this.prefetch = null;
+				// The queue changed while this one ran: prefetch for the new state.
+				if (epoch !== this.queueEpoch) this.prefetchNext();
 			});
 	}
 
 	async skip(): Promise<EngineStatus> {
+		// A prefetch already underway is the track the listener expects next.
+		if (!this.nextSlot && this.prefetch?.epoch === this.queueEpoch) {
+			await this.prefetch.promise.catch(() => null);
+		}
+
 		if (this.currentSlot) {
 			this.retireSlot(this.currentSlot);
 			this.currentSlot = null;
 		}
 
 		if (this.nextSlot) {
-			this.currentSlot = this.nextSlot;
+			const next = this.nextSlot;
 			this.nextSlot = null;
-			this.lastError = null;
-			if (this.currentSlot.filename) this.releaseFilesPlayed.add(this.currentSlot.filename);
-			this.refreshUploadPolicies();
+			this.makeCurrent(next);
 			this.prefetchNext();
 			return this.getStatus();
 		}
 
+		await this.ensureCurrentSlot();
+		return this.getStatus();
+	}
+
+	/** Leaves the current release for the next one in the queue, whatever the shuffle mode. */
+	async skipRelease(): Promise<EngineStatus> {
+		const current = this.currentSlot;
+		const next = this.nextSlot;
+		const nextIsOtherRelease = Boolean(
+			current && next && this.releaseKey(next.release) !== this.releaseKey(current.release),
+		);
+		if (nextIsOtherRelease) return await this.skip();
+
+		this.invalidateNext();
+		if (current) {
+			this.retireSlot(current);
+			this.currentSlot = null;
+		}
+		this.releaseFilesPlayed.clear();
 		await this.ensureCurrentSlot();
 		return this.getStatus();
 	}
@@ -349,10 +476,7 @@ export class LocalP2PEngine {
 		if (!cleanRelease) throw new Error("Missing or invalid release magnet");
 		const filename = typeof input.filename === "string" && input.filename ? input.filename : null;
 
-		if (this.nextSlot) {
-			this.retireSlot(this.nextSlot);
-			this.nextSlot = null;
-		}
+		this.invalidateNext();
 
 		const oldSlot = this.currentSlot;
 		const isSameTorrent = Boolean(
@@ -367,22 +491,22 @@ export class LocalP2PEngine {
 			this.releaseFilesPlayed.clear();
 		}
 
-		const newSlot = await this.loadTorrentTrack(cleanRelease, { preferredFilename: filename });
+		const newSlot = await this.loadTorrentTrack(cleanRelease, { preferredFilename: filename }, "full");
 		if (!newSlot) throw new Error("Could not select track in release");
 
 		if (isSameTorrent && oldSlot && oldSlot !== newSlot) {
 			this.retireSlot(oldSlot);
 		}
+		// A queued load may have filled the empty current slot while this one ran.
+		const interim = this.currentSlot;
+		if (interim && interim !== newSlot && interim !== oldSlot) this.retireSlot(interim);
 
-		this.currentSlot = newSlot;
-		this.lastError = null;
-		if (newSlot.filename) this.releaseFilesPlayed.add(newSlot.filename);
-		this.refreshUploadPolicies();
+		this.makeCurrent(newSlot);
 		this.prefetchNext();
 		return this.getStatus();
 	}
 
-	private async prepareNextSlot(attempt = 1): Promise<EngineSlot | null> {
+	private async prepareNextSlot(attempt: number, scope: SelectionScope): Promise<EngineSlot | null> {
 		if (this.isDestroyed) throw new Error("Engine destroyed");
 		if (attempt > 30) throw new Error("Exceeded max consecutive dead torrent retries");
 
@@ -391,11 +515,11 @@ export class LocalP2PEngine {
 
 		if (shuffleMode === "sequential" && current?.release && current.filename) {
 			try {
-				const slot = await this.loadTorrentTrack(current.release, {
-					currentFilename: current.filename,
-					shuffleMode: "sequential",
-					loopMode: this.loopMode,
-				});
+				const slot = await this.loadTorrentTrack(
+					current.release,
+					{ currentFilename: current.filename, shuffleMode: "sequential", loopMode: this.loopMode },
+					scope,
+				);
 				if (slot) return slot;
 			} catch (err) {
 				console.warn("[Local Sequential Load Failed]", (err as Error).message);
@@ -404,12 +528,16 @@ export class LocalP2PEngine {
 
 		if (shuffleMode === "release_shuffle" && current?.release) {
 			try {
-				const slot = await this.loadTorrentTrack(current.release, {
-					avoidFiles: this.releaseFilesPlayed,
-					shuffleMode: "release_shuffle",
-					loopMode: this.loopMode,
-					onResetPlayed: () => this.releaseFilesPlayed.clear(),
-				});
+				const slot = await this.loadTorrentTrack(
+					current.release,
+					{
+						avoidFiles: this.releaseFilesPlayed,
+						shuffleMode: "release_shuffle",
+						loopMode: this.loopMode,
+						onResetPlayed: () => this.releaseFilesPlayed.clear(),
+					},
+					scope,
+				);
 				if (slot) {
 					this.releaseFilesPlayed.add(slot.filename);
 					return slot;
@@ -425,7 +553,7 @@ export class LocalP2PEngine {
 		if (!candidate) throw new Error("Waiting for candidate releases from catalog");
 
 		try {
-			const slot = await this.loadTorrentTrack(candidate, { shuffleMode, loopMode: this.loopMode });
+			const slot = await this.loadTorrentTrack(candidate, { shuffleMode, loopMode: this.loopMode }, scope);
 			if (slot && shuffleMode === "release_shuffle") {
 				this.releaseFilesPlayed.clear();
 				this.releaseFilesPlayed.add(slot.filename);
@@ -435,7 +563,7 @@ export class LocalP2PEngine {
 			console.warn(`[Local Dead/Skipped] "${candidate.title}" (${(err as Error).message})`);
 			if (candidate.id) this.deadReleaseIds.add(candidate.id);
 			if (this.candidateQueue.length === 0) throw err;
-			return await this.prepareNextSlot(attempt + 1);
+			return await this.prepareNextSlot(attempt + 1, scope);
 		}
 	}
 
@@ -490,15 +618,47 @@ export class LocalP2PEngine {
 		return slot;
 	}
 
-	private selectFile(torrent: Torrent, file: TorrentFile) {
-		file.select();
-		if (file._startPiece !== undefined && file._endPiece !== undefined) {
-			const headerEnd = Math.min(file._startPiece + 2, file._endPiece);
-			torrent.select(file._startPiece, headerEnd, 1);
+	/**
+	 * Marks what the swarm should deliver for a slot. The playing file is wanted
+	 * whole; a prefetched one too unless it is a long mix, where only its head is
+	 * fetched until it actually starts. The first pieces always come first.
+	 */
+	private selectFile(torrent: Torrent, file: TorrentFile, scope: SelectionScope) {
+		if (torrent.destroyed || file._startPiece === undefined || file._endPiece === undefined) {
+			if (!torrent.destroyed) file.select();
+			return;
+		}
+		if (scope === "full" || file.length <= NEXT_FULL_PREFETCH_MAX_BYTES) {
+			file.select();
+		} else {
+			const headPieces = Math.max(1, Math.ceil(NEXT_HEAD_PREFETCH_BYTES / torrent.pieceLength));
+			torrent.select(file._startPiece, Math.min(file._endPiece, file._startPiece + headPieces - 1));
+		}
+		const headerEnd = Math.min(file._startPiece + 2, file._endPiece);
+		torrent.select(file._startPiece, headerEnd, 1);
+	}
+
+	/** Stops fetching a slot's file (open streams keep their own selection) without disturbing others. */
+	private deselectFile(slot: EngineSlot) {
+		const torrent = slot.torrent;
+		if (torrent.destroyed) return;
+		try {
+			slot.file.deselect();
+		} catch {}
+		// Files of one release can share boundary pieces: re-assert the live slots on this torrent.
+		if (this.currentSlot && this.currentSlot !== slot && this.currentSlot.torrent === torrent) {
+			this.selectFile(torrent, this.currentSlot.file, "full");
+		}
+		if (this.nextSlot && this.nextSlot !== slot && this.nextSlot.torrent === torrent) {
+			this.selectFile(torrent, this.nextSlot.file, "head");
 		}
 	}
 
-	private async loadTorrentTrack(release: ReleaseRef, options: PickOptions = {}): Promise<EngineSlot | null> {
+	private async loadTorrentTrack(
+		release: ReleaseRef,
+		options: PickOptions,
+		scope: SelectionScope,
+	): Promise<EngineSlot | null> {
 		let torrent = this.findReusableTorrent(release, true);
 		if (!torrent) {
 			const existing = await this.client.get(enhanceMagnet(release.magnet));
@@ -514,15 +674,15 @@ export class LocalP2PEngine {
 			if (candidates.length === 0) return null;
 			const picked = pickTrackFromCandidates(candidates, options);
 			if (!picked) return null;
-			this.selectFile(torrent, picked);
+			this.selectFile(torrent, picked, scope);
 			this.attachUploadGuard(torrent);
 			return this.createSlot(release, torrent, picked);
 		}
 
-		return await this.addTorrentAndPick(release, options);
+		return await this.addTorrentAndPick(release, options, scope);
 	}
 
-	private addTorrentAndPick(release: ReleaseRef, options: PickOptions): Promise<EngineSlot | null> {
+	private addTorrentAndPick(release: ReleaseRef, options: PickOptions, scope: SelectionScope): Promise<EngineSlot | null> {
 		const magnet = enhanceMagnet(release.magnet);
 		return new Promise((resolve, reject) => {
 			let settled = false;
@@ -585,7 +745,7 @@ export class LocalP2PEngine {
 					return;
 				}
 
-				this.selectFile(torrent, selectedFile);
+				this.selectFile(torrent, selectedFile, scope);
 				const slot = this.createSlot(release, torrent, selectedFile);
 
 				if (selectedFile.downloaded > 0) {
@@ -616,8 +776,13 @@ export class LocalP2PEngine {
 		return this.currentSlot?.torrent === torrent || this.nextSlot?.torrent === torrent;
 	}
 
-	/** Moves a slot out of rotation; its stream stays reachable for a grace period. */
+	/**
+	 * Moves a slot out of rotation. Nothing more is fetched for it, but streams
+	 * already open (a device finishing the old track) stay served for a grace period.
+	 */
 	private retireSlot(slot: EngineSlot) {
+		if (this.retiredSlots.has(slot.id)) return;
+		this.deselectFile(slot);
 		this.retiredSlots.set(slot.id, slot);
 		const timer = setTimeout(() => {
 			this.retireTimers.delete(timer);
@@ -1088,11 +1253,19 @@ export class LocalP2PEngine {
 			lastError: this.lastError,
 			activeDeviceId: this.activeDevice?.id ?? null,
 			activeDeviceName: this.activeDevice?.name ?? null,
+			playback: this.playbackSnapshot(slot),
 			events: {
 				deadReleaseIds: Array.from(this.deadReleaseIds),
 				discoveredFiles: discovered,
 			},
 		};
+	}
+
+	/** Size and type of a slot's audio, for ranged streaming to remote devices. */
+	getTrackInfo(slotId: unknown): TrackInfo {
+		const slot = this.getSlotForStream(slotId, { strict: true });
+		if (!slot || slot.torrent.destroyed) throw new Error("Track is no longer available on the desktop");
+		return { slotId: slot.id, size: slot.file.length, mime: audioMimeType(slot.file.name), name: slot.file.name };
 	}
 
 	private liveTorrents(): Torrent[] {

@@ -3,6 +3,7 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import express, { type Request, type Response } from "express";
+import { normalizeStationFilter, type StationFilter } from "../shared/station-filter.ts";
 import type {
 	ActiveFilterState,
 	AudioFileEntry,
@@ -10,7 +11,7 @@ import type {
 	PublicAppConfig,
 	UserProfile,
 } from "../shared/types.ts";
-import { normalizeGenreQuery, statements } from "./db.ts";
+import { CatalogInputError, stationFromInput, statements, type FilterInput } from "./db.ts";
 import {
 	attachSignalingServer,
 	consumeOneTimeAuthTicket,
@@ -145,44 +146,48 @@ function migrateGuestInto(fromUserId: number | null | undefined, toUserId: numbe
 	}
 }
 
-function parseYearValue(val: unknown): number | null {
-	if (val === null || val === undefined || val === "" || String(val).toLowerCase() === "all") return null;
-	const num = parseInt(String(val), 10);
-	return Number.isInteger(num) && num > 0 ? num : null;
+function getUserStation(userId: number): StationFilter {
+	const raw = statements.getUserSettings(userId)?.filter_json;
+	if (!raw) return normalizeStationFilter(null);
+	try {
+		return normalizeStationFilter(typeof raw === "string" ? JSON.parse(raw) : raw);
+	} catch {
+		return normalizeStationFilter(null);
+	}
+}
+
+function toActiveFilter(station: StationFilter): ActiveFilterState {
+	const flatGenres: string[] = [];
+	for (const g of station.groups) {
+		for (const item of g.genres) if (!flatGenres.includes(item)) flatGenres.push(item);
+	}
+	return {
+		genreConstructor: { conjunction: station.conjunction, groups: station.groups },
+		genres: flatGenres,
+		genreMode: station.groups[0]?.operator || "OR",
+		yearFrom: station.yearFrom,
+		yearTo: station.yearTo,
+		station,
+	};
 }
 
 function getUserActiveFilter(userId: number): ActiveFilterState {
-	const settings = statements.getUserSettings(userId);
-	let query = normalizeGenreQuery(null);
-	let yearFrom: number | null = null;
-	let yearTo: number | null = null;
+	return toActiveFilter(getUserStation(userId));
+}
 
-	if (settings?.filter_json) {
-		try {
-			const parsed =
-				typeof settings.filter_json === "string"
-					? (JSON.parse(settings.filter_json) as Record<string, unknown>)
-					: (settings.filter_json as Record<string, unknown>);
-			if (parsed) {
-				query = normalizeGenreQuery(parsed.genreConstructor || parsed);
-				yearFrom = parseYearValue(parsed.yearFrom);
-				yearTo = parseYearValue(parsed.yearTo);
-			}
-		} catch {}
-	}
+/** A station sent by a client: the current `{ station }` shape or the legacy genre/era fields. */
+function stationFromBody(body: Record<string, unknown>): StationFilter {
+	return stationFromInput(body as FilterInput);
+}
 
-	const flatGenres: string[] = [];
-	for (const g of query.groups) {
-		for (const item of g.genres) if (!flatGenres.includes(item)) flatGenres.push(item);
-	}
+function sendCatalogError(res: Response, err: unknown, fallbackStatus = 500) {
+	const status = err instanceof CatalogInputError ? err.status : fallbackStatus;
+	res.status(status).json({ error: (err as Error).message });
+}
 
-	return {
-		genreConstructor: query,
-		genres: flatGenres,
-		genreMode: query.groups[0]?.operator || "OR",
-		yearFrom,
-		yearTo,
-	};
+function parsePresetId(raw: unknown): number | null {
+	const id = Number(raw);
+	return Number.isInteger(id) && id > 0 ? id : null;
 }
 
 function requireGitHubUser(req: Request, res: Response): UserProfile | null {
@@ -225,7 +230,7 @@ app.use((req, res, next) => {
 	req.userId = userId;
 
 	res.setHeader("Access-Control-Allow-Origin", "*");
-	res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+	res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
 	res.setHeader("Access-Control-Allow-Headers", "Content-Type, Range, Authorization, x-user-id, x-device-id");
 	if (req.method === "OPTIONS") {
 		res.sendStatus(200);
@@ -509,13 +514,7 @@ app.get("/api/status", (req, res) => {
 
 		let previewRelease = settings.last_torrent_id ? statements.getTorrentById.get(settings.last_torrent_id) || null : null;
 		if (!previewRelease) {
-			previewRelease =
-				statements.pickRandomActiveBatch({
-					limit: 1,
-					genreConstructor: currentFilter.genreConstructor,
-					yearFrom: currentFilter.yearFrom,
-					yearTo: currentFilter.yearTo,
-				})[0] || null;
+			previewRelease = statements.pickRandomActiveBatch({ limit: 1, station: currentFilter.station, userId: req.userId })[0] || null;
 		}
 
 		const previewFilename = settings.last_filename || "";
@@ -548,7 +547,7 @@ app.get("/api/status", (req, res) => {
 			playbackPosition: settings.playback_position ?? 0,
 			playbackDuration: settings.playback_duration ?? 0,
 			playbackState: settings.playback_state || "paused",
-			shuffleMode: settings.shuffle_mode || "radio",
+			shuffleMode: settings.shuffle_mode || "sequential",
 			activeDeviceId: settings.active_device_id || null,
 			loopMode: settings.loop_mode || "off",
 			coverUrl: null,
@@ -558,41 +557,31 @@ app.get("/api/status", (req, res) => {
 	}
 });
 
+const EXPLICIT_FILTER_KEYS = ["station", "genreConstructor", "groups", "genres", "genre", "yearFrom", "yearTo", "year"];
+
 app.post("/api/catalog/pick", (req, res) => {
 	try {
-		const body = req.body || {};
-		const hasExplicitFilter =
-			body.genreConstructor !== undefined ||
-			body.genres !== undefined ||
-			body.genre !== undefined ||
-			body.yearFrom !== undefined ||
-			body.yearTo !== undefined ||
-			body.year !== undefined;
-
+		const body = (req.body || {}) as Record<string, unknown>;
 		const activeFilter = getUserActiveFilter(req.userId);
-		const filterParams = hasExplicitFilter
-			? {
-					genreConstructor: body.genreConstructor,
-					genres: body.genres,
-					genre: body.genre,
-					genreMode: body.genreMode,
-					yearFrom: body.yearFrom,
-					yearTo: body.yearTo,
-					year: body.year,
-				}
-			: {
-					genreConstructor: activeFilter.genreConstructor,
-					yearFrom: activeFilter.yearFrom,
-					yearTo: activeFilter.yearTo,
-				};
+		const station = EXPLICIT_FILTER_KEYS.some((key) => body[key] !== undefined) ? stationFromBody(body) : activeFilter.station;
+		const limit = Number(body.limit) || 8;
+		const excludeIds = Array.isArray(body.excludeIds) ? (body.excludeIds as number[]) : [];
 
-		const limit = body.limit || 8;
-		const excludeIds = Array.isArray(body.excludeIds) ? body.excludeIds : [];
-		let releases = statements.pickRandomActiveBatch({ ...filterParams, limit, excludeIds });
-		if (releases.length === 0 && excludeIds.length > 0) {
-			// Narrow stations have fewer releases than the client's "recently played" window:
-			// cycle through the pool again instead of starving the radio.
-			releases = statements.pickRandomActiveBatch({ ...filterParams, limit, excludeIds: [] });
+		// Narrow stations have fewer releases than the client's "recently played" window:
+		// cycle through the pool again instead of starving the radio. Once everything new
+		// has been heard, an "unheard only" station keeps going with replays.
+		const attempts: Array<[StationFilter, number[]]> = [
+			[station, excludeIds],
+			[station, []],
+		];
+		if (station.unplayedOnly) {
+			const replays = { ...station, unplayedOnly: false };
+			attempts.push([replays, excludeIds], [replays, []]);
+		}
+		let releases: ReturnType<typeof statements.pickRandomActiveBatch> = [];
+		for (const [candidate, exclude] of attempts) {
+			releases = statements.pickRandomActiveBatch({ station: candidate, userId: req.userId, limit, excludeIds: exclude });
+			if (releases.length > 0) break;
 		}
 		res.json({ releases, currentFilter: activeFilter });
 	} catch (err) {
@@ -602,8 +591,10 @@ app.post("/api/catalog/pick", (req, res) => {
 
 app.get("/api/filters", (req, res) => {
 	try {
+		const genreCounts = statements.getGenreCounts();
 		res.json({
-			genres: statements.getDistinctGenres(),
+			genres: genreCounts.map((g) => g.genre),
+			genreCounts,
 			years: statements.getDistinctYears(),
 			currentFilter: getUserActiveFilter(req.userId),
 		});
@@ -614,36 +605,81 @@ app.get("/api/filters", (req, res) => {
 
 app.post("/api/filter/count", (req, res) => {
 	try {
-		const { genreConstructor, genres, genre, genreMode, yearFrom, yearTo, year } = req.body || {};
-		res.json(statements.countMatching.get({ genreConstructor, genres, genre, genreMode, yearFrom, yearTo, year }));
+		res.json(statements.countMatching.get({ station: stationFromBody(req.body || {}), userId: req.userId }));
 	} catch (err) {
 		res.status(500).json({ error: (err as Error).message });
 	}
 });
 
+app.post("/api/filter/preview", (req, res) => {
+	try {
+		const body = (req.body || {}) as Record<string, unknown>;
+		res.json(
+			statements.previewMatching({ station: stationFromBody(body), userId: req.userId, sampleSize: Number(body.sampleSize) || 8 }),
+		);
+	} catch (err) {
+		sendCatalogError(res, err);
+	}
+});
+
 app.post("/api/filter", (req, res) => {
 	try {
-		const { genreConstructor, genres, genre, genreMode, yearFrom, yearTo, year } = req.body || {};
-		const query = normalizeGenreQuery(genreConstructor || { genres, genre, genreMode });
-
-		let targetYearFrom = parseYearValue(yearFrom !== undefined ? yearFrom : year);
-		let targetYearTo = parseYearValue(yearTo !== undefined ? yearTo : year);
-		if (targetYearFrom !== null && targetYearTo !== null && targetYearFrom > targetYearTo) {
-			[targetYearFrom, targetYearTo] = [targetYearTo, targetYearFrom];
-		}
-
-		const matching = statements.countMatching.get({ genreConstructor: query, yearFrom: targetYearFrom, yearTo: targetYearTo });
-		if (!matching || matching.count === 0) {
+		const station = stationFromBody(req.body || {});
+		const matching = statements.countMatching.get({ station, userId: req.userId });
+		if (matching.count === 0) {
 			res.status(400).json({ error: "No active releases found matching filter query." });
 			return;
 		}
-
-		statements.updateUserSettings(req.userId, {
-			filter_json: { ...query, yearFrom: targetYearFrom, yearTo: targetYearTo },
-		});
-		res.json({ success: true, matchingCount: matching.count, currentFilter: getUserActiveFilter(req.userId) });
+		statements.updateUserSettings(req.userId, { filter_json: station });
+		res.json({ success: true, matchingCount: matching.count, currentFilter: toActiveFilter(station) });
 	} catch (err) {
 		res.status(400).json({ error: (err as Error).message });
+	}
+});
+
+// Saved stations ("presets") of the current listener.
+app.get("/api/presets", (req, res) => {
+	try {
+		res.json({ presets: statements.listStationPresets(req.userId) });
+	} catch (err) {
+		sendCatalogError(res, err);
+	}
+});
+
+app.post("/api/presets", (req, res) => {
+	try {
+		const body = (req.body || {}) as Record<string, unknown>;
+		res.json({ preset: statements.createStationPreset(req.userId, body.name, body.filter) });
+	} catch (err) {
+		sendCatalogError(res, err);
+	}
+});
+
+app.put("/api/presets/:id", (req, res) => {
+	try {
+		const id = parsePresetId(req.params.id);
+		const body = (req.body || {}) as Record<string, unknown>;
+		const preset = id ? statements.updateStationPreset(req.userId, id, { name: body.name, filter: body.filter }) : null;
+		if (!preset) {
+			res.status(404).json({ error: "Preset not found" });
+			return;
+		}
+		res.json({ preset });
+	} catch (err) {
+		sendCatalogError(res, err);
+	}
+});
+
+app.delete("/api/presets/:id", (req, res) => {
+	try {
+		const id = parsePresetId(req.params.id);
+		if (!id || !statements.deleteStationPreset(req.userId, id)) {
+			res.status(404).json({ error: "Preset not found" });
+			return;
+		}
+		res.json({ success: true });
+	} catch (err) {
+		sendCatalogError(res, err);
 	}
 });
 

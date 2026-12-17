@@ -4,9 +4,8 @@ import http from "node:http";
 import type { Socket } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import mime from "mime-types";
 import type { LocalHealthPayload, TrayStats } from "../shared/types.ts";
-import { LocalP2PEngine } from "./local-engine.ts";
+import { LocalP2PEngine, audioMimeType } from "./local-engine.ts";
 import { MasterRelay } from "./master-relay.ts";
 import { isOpenableExternalUrl, openWithSystemHandler } from "./open-external.ts";
 import { SettingsStore, defaultSettingsPath } from "./settings-store.ts";
@@ -326,6 +325,12 @@ export async function startLocalP2PServer(options: LocalServerOptions = {}): Pro
 				case "POST /skip":
 					sendJson(res, 200, await engine.skip());
 					return;
+				case "POST /skip-release":
+					sendJson(res, 200, await engine.skipRelease());
+					return;
+				case "POST /player/progress":
+					sendJson(res, 200, engine.reportPlayback(await readJsonBody(req)));
+					return;
 				case "POST /play": {
 					const body = await readJsonBody(req);
 					sendJson(res, 200, await engine.playReleaseTrack({ release: body.release, filename: body.filename }));
@@ -442,7 +447,7 @@ export async function startLocalP2PServer(options: LocalServerOptions = {}): Pro
 
 		const file = slot.file;
 		const totalSize = file.length;
-		const contentType = mime.lookup(file.name) || "audio/mpeg";
+		const contentType = audioMimeType(file.name);
 		const rangeHeader = req.headers.range;
 		let stream: ReturnType<typeof file.createReadStream>;
 

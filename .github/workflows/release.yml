@@ -123,13 +123,23 @@ jobs:
       - name: Install project dependencies
         run: pnpm install --no-frozen-lockfile
 
-      - name: Prepare Electrobun devkit & Build release bundle
+      - name: Prepare Electrobun devkit
         env:
           CI: "true"
           ELECTROBUN_ARCH: ${{ matrix.arch }}
-        run: |
-          pnpm exec electrobun prepare --env=stable --arch=${{ matrix.arch }}
-          pnpm exec electrobun build --env=stable --arch=${{ matrix.arch }}
+        run: pnpm exec electrobun prepare --env=stable --arch=${{ matrix.arch }}
+
+      # The verify job typechecks the desktop shell against types/electrobun.d.ts;
+      # with the devkit projected, check it against the real SDK once as well.
+      - name: Typecheck desktop shell against the Electrobun SDK
+        if: matrix.label == 'linux-x64'
+        run: pnpm run typecheck
+
+      - name: Build release bundle
+        env:
+          CI: "true"
+          ELECTROBUN_ARCH: ${{ matrix.arch }}
+        run: pnpm exec electrobun build --env=stable --arch=${{ matrix.arch }}
 
       - name: Package platform installers & portable archives
         env:

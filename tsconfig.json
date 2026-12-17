@@ -18,9 +18,9 @@
 		"noImplicitOverride": true,
 		"types": ["bun", "node"],
 		"paths": {
-			"electrobun": ["./.hutch/devkit/api/sdks/main/index.ts"],
-			"electrobun/main": ["./.hutch/devkit/api/sdks/main/index.ts"],
-			"electrobun/bun": ["./.hutch/devkit/api/sdks/main/index.ts"]
+			"electrobun": ["./.hutch/devkit/api/sdks/main/index.ts", "./types/electrobun.d.ts"],
+			"electrobun/main": ["./.hutch/devkit/api/sdks/main/index.ts", "./types/electrobun.d.ts"],
+			"electrobun/bun": ["./.hutch/devkit/api/sdks/main/index.ts", "./types/electrobun.d.ts"]
 		}
 	},
 	"include": [

@@ -37,6 +37,7 @@ declare module "webtorrent" {
 		name: string;
 		ready: boolean;
 		length: number;
+		pieceLength: number;
 		files: TorrentFile[];
 		pieces: Array<unknown>;
 		wires: TorrentWire[];
@@ -97,6 +98,11 @@ declare module "webtorrent" {
 			onTorrent?: (torrent: Torrent) => void,
 		): Torrent;
 		get(torrentId: string | Buffer): Promise<Torrent | null> | Torrent | null;
+		seed(
+			input: string | string[] | Buffer | Buffer[],
+			opts?: { announce?: string[]; name?: string; private?: boolean; store?: unknown },
+			onSeed?: (torrent: Torrent) => void,
+		): Torrent;
 		throttleDownload(rate: number): void;
 		throttleUpload(rate: number): void;
 		destroy(cb?: (err?: Error | null) => void): void;

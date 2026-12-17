@@ -1,4 +1,6 @@
 import {
+	PRIORITY_BACKGROUND,
+	PRIORITY_PLAYBACK,
 	RTC_CONTROL_LABEL,
 	RTC_DATA_LABEL,
 	RTC_PROTOCOL_VERSION,
@@ -9,29 +11,37 @@ import {
 	type RpcParams,
 	type RpcResults,
 	type SlaveToMasterMessage,
-	type TransferKind,
 } from "../../shared/rtc-protocol.ts";
 import type {
 	EngineStatus,
 	IceServerEntry,
+	PlaybackReport,
 	ReleaseFilesPayload,
 	ReleaseRef,
 	SignalMessage,
+	TrackInfo,
 	TransportPath,
 } from "../../shared/types.ts";
 import { vds } from "../api/vds.ts";
 import { myDeviceName } from "../lib/device.ts";
+import {
+	NORMAL_POLICY,
+	RemoteMediaStore,
+	SAVER_POLICY,
+	detectMeteredConnection,
+	onConnectionChange,
+	type MediaTransferSnapshot,
+	type TransferSink,
+} from "./remote-media.ts";
+import { RemoteStreamHost } from "./remote-stream-host.ts";
 import type { EngineBridge } from "./types.ts";
 
 export type RemoteLinkState = "idle" | "waiting" | "connecting" | "connected" | "kicked";
 
-export interface RemoteTransferInfo {
-	kind: TransferKind;
-	slotId: number;
-	name: string;
-	bytes: number;
-	size: number;
-}
+/** `auto`: save data on metered / cellular connections. */
+export type DataSaverSetting = "auto" | "on" | "off";
+
+export type RemoteTransferInfo = MediaTransferSnapshot;
 
 export interface RemoteLinkSnapshot {
 	state: RemoteLinkState;
@@ -46,6 +56,11 @@ export interface RemoteLinkSnapshot {
 	connectedAt: number | null;
 	error: string | null;
 	transfer: RemoteTransferInfo | null;
+	/** Audio streams progressively through the service worker (else whole-file downloads). */
+	streaming: boolean;
+	/** Data-saving limits are in effect (setting, or a metered connection on `auto`). */
+	dataSaver: boolean;
+	dataSaverSetting: DataSaverSetting;
 }
 
 export interface SlaveBridgeEvents {
@@ -59,19 +74,11 @@ interface PendingRpc {
 	timer: ReturnType<typeof setTimeout>;
 }
 
-interface IncomingTransfer {
-	tx: number;
-	kind: TransferKind;
-	slotId: number;
-	size: number;
-	mime: string;
-	name: string;
-	chunks: Uint8Array[];
-	bytes: number;
+interface PendingTransfer {
+	sink: TransferSink;
 }
 
 interface BlobEntry {
-	kind: TransferKind;
 	slotId: number;
 	url: string | null;
 	promise: Promise<string>;
@@ -79,8 +86,12 @@ interface BlobEntry {
 	reject(err: Error): void;
 	settled: boolean;
 	usedAt: number;
+	cancel: { cancelled: boolean };
+	/** Transfer in flight (covers). */
+	rid: number | null;
 }
 
+const DATA_SAVER_KEY = "radio_data_saver";
 const FALLBACK_ICE: IceServerEntry[] = [{ urls: "stun:stun.cloudflare.com:3478" }];
 const SIGNAL_RETRY_BASE_MS = 2000;
 const SIGNAL_RETRY_MAX_MS = 30000;
@@ -91,14 +102,22 @@ const RPC_TIMEOUT_MS = 20000;
 const SLOW_RPC_TIMEOUT_MS = 90000;
 const LINK_WAIT_MS = 15000;
 const STATS_INTERVAL_MS = 1500;
-const PROGRESS_THROTTLE_MS = 250;
 const MAX_COVERS = 4;
 /** WebSocket close code the VDS uses when the desktop disconnects this device. */
 const CLOSE_KICKED = 4001;
 
-const SLOW_METHODS: ReadonlySet<RpcMethod> = new Set<RpcMethod>(["play", "inspect", "skip", "candidates"]);
+const SLOW_METHODS: ReadonlySet<RpcMethod> = new Set<RpcMethod>(["play", "inspect", "skip", "skipRelease", "candidates"]);
 
 class LinkError extends Error {}
+
+function readDataSaverSetting(): DataSaverSetting {
+	try {
+		const value = localStorage.getItem(DATA_SAVER_KEY);
+		return value === "on" || value === "off" ? value : "auto";
+	} catch {
+		return "auto";
+	}
+}
 
 /**
  * Turns this browser into a Slave of the user's desktop (Master): the VDS only
@@ -114,7 +133,6 @@ export class SlaveBridge implements EngineBridge {
 
 	private pc: RTCPeerConnection | null = null;
 	private control: RTCDataChannel | null = null;
-	private data: RTCDataChannel | null = null;
 	private peerStarting = false;
 	private pendingCandidates: RTCIceCandidateInit[] = [];
 	private peerTimer: ReturnType<typeof setTimeout> | null = null;
@@ -127,10 +145,16 @@ export class SlaveBridge implements EngineBridge {
 	private readonly pendingRpc = new Map<number, PendingRpc>();
 	private readyWaiters: Array<{ resolve(): void; reject(err: Error): void }> = [];
 
-	private readonly incoming = new Map<number, IncomingTransfer>();
-	private readonly tracks = new Map<number, BlobEntry>();
+	private ridSeq = 0;
+	private readonly transfers = new Map<number, PendingTransfer>();
+	/** Whole-file Blob URLs (download mode, when the service worker cannot stream). */
+	private readonly blobs = new Map<number, BlobEntry>();
 	private readonly covers = new Map<number, BlobEntry>();
-	private lastProgressEmit = 0;
+	private readonly media: RemoteMediaStore;
+	private readonly streamHost: RemoteStreamHost;
+	/** Slots the player could not stream; they are delivered as whole files instead. */
+	private readonly downloadOnly = new Set<number>();
+	private unsubscribeConnection: (() => void) | null = null;
 
 	private snapshot: RemoteLinkSnapshot = {
 		state: "idle",
@@ -144,6 +168,9 @@ export class SlaveBridge implements EngineBridge {
 		connectedAt: null,
 		error: null,
 		transfer: null,
+		streaming: RemoteStreamHost.isSupported(),
+		dataSaver: false,
+		dataSaverSetting: readDataSaverSetting(),
 	};
 	private lastStatus: EngineStatus | null = null;
 	private disposed = false;
@@ -151,6 +178,16 @@ export class SlaveBridge implements EngineBridge {
 
 	constructor(events: SlaveBridgeEvents) {
 		this.events = events;
+		this.media = new RemoteMediaStore(
+			{
+				trackInfo: (slotId) => this.rpc("trackInfo", { slotId }) as Promise<TrackInfo>,
+				requestRange: (slotId, start, end, prio, sink) => this.requestRange(slotId, start, end, prio, sink),
+				waitForLink: () => this.waitForLink(),
+			},
+			(transfer) => this.patch({ transfer }),
+		);
+		this.streamHost = new RemoteStreamHost(this.media);
+		this.applyDataPolicy(false);
 	}
 
 	static isSupported(): boolean {
@@ -159,7 +196,31 @@ export class SlaveBridge implements EngineBridge {
 
 	start() {
 		this.disposed = false;
+		this.streamHost.start();
+		this.unsubscribeConnection?.();
+		this.unsubscribeConnection = onConnectionChange(() => this.applyDataPolicy());
 		this.connectSignaling();
+	}
+
+	/** Mobile data saver: `auto` follows the connection type / the OS data-saver switch. */
+	setDataSaver(setting: DataSaverSetting) {
+		try {
+			localStorage.setItem(DATA_SAVER_KEY, setting);
+		} catch {}
+		this.snapshot = { ...this.snapshot, dataSaverSetting: setting };
+		this.applyDataPolicy();
+	}
+
+	private applyDataPolicy(emit = true) {
+		const setting = this.snapshot.dataSaverSetting;
+		const saver = setting === "on" || (setting === "auto" && detectMeteredConnection());
+		this.media.setPolicy(saver ? SAVER_POLICY : NORMAL_POLICY);
+		this.snapshot = { ...this.snapshot, dataSaver: saver };
+		if (emit) this.events.onLinkChange(this.snapshot);
+	}
+
+	get dataPolicy() {
+		return this.media.policy;
 	}
 
 	getSnapshot(): RemoteLinkSnapshot {
@@ -189,11 +250,14 @@ export class SlaveBridge implements EngineBridge {
 			ws?.close();
 		} catch {}
 		this.teardownPeer(new LinkError("Remote streaming stopped"));
-		for (const entry of this.tracks.values()) this.dropEntry(entry);
+		this.unsubscribeConnection?.();
+		this.unsubscribeConnection = null;
+		this.media.dispose();
+		for (const entry of this.blobs.values()) this.dropEntry(entry);
 		for (const entry of this.covers.values()) this.dropEntry(entry);
-		this.tracks.clear();
+		this.blobs.clear();
 		this.covers.clear();
-		this.patch({ state: "idle", signaling: false, masterOnline: false });
+		this.patch({ state: "idle", signaling: false, masterOnline: false, transfer: null });
 	}
 
 	// ==================== EngineBridge ====================
@@ -207,37 +271,97 @@ export class SlaveBridge implements EngineBridge {
 	enqueueCandidates = (body: RpcParams["candidates"]) => this.rpc("candidates", body);
 	setModes = (body: RpcParams["modes"]) => this.rpc("modes", body);
 	skip = () => this.rpc("skip", undefined);
+	skipRelease = () => this.rpc("skipRelease", undefined);
 	play = (body: RpcParams["play"]) => this.rpc("play", body);
 	inspect = (release: ReleaseRef) => this.rpc("inspect", { release });
 	ack = async (body: RpcParams["ack"]) => {
 		await this.rpc("ack", body);
 	};
 	claim = (body: RpcParams["claim"]) => this.rpc("claim", body);
-
-	resolveTrackUrl = (slotId: number): Promise<string> => {
-		const existing = this.tracks.get(slotId);
-		if (existing) {
-			existing.usedAt = Date.now();
-			return existing.promise;
-		}
-		const entry = this.createEntry("track", slotId);
-		this.tracks.set(slotId, entry);
-		void this.requestTransfer(entry, { t: "get-track", slotId });
-		return entry.promise;
+	reportPlayback = async (report: PlaybackReport) => {
+		if (!this.isLinked) return;
+		await this.rpc("progress", report);
 	};
 
-	prefetchTrack(slotId: number): void {
-		this.resolveTrackUrl(slotId).catch(() => {});
+	/**
+	 * Streams through the service worker when it can (playback starts after the
+	 * first blocks); otherwise the whole file is fetched into a Blob first.
+	 */
+	resolveTrackUrl = async (slotId: number): Promise<string> => {
+		if (!this.downloadOnly.has(slotId) && (await this.streamHost.ready())) {
+			// Validates the slot on the desktop and warms the cache before the element asks.
+			await this.media.getTrack(slotId);
+			if (!this.snapshot.streaming) this.patch({ streaming: true });
+			return this.streamHost.urlFor(slotId);
+		}
+		if (this.snapshot.streaming && !this.streamHost.usable) this.patch({ streaming: false });
+		return await this.downloadTrack(slotId, PRIORITY_PLAYBACK).promise;
+	};
+
+	preloadTrack(slotId: number, remainingSec: number): boolean {
+		const policy = this.media.policy;
+		if (policy.preloadLeadSec > 0 && remainingSec > policy.preloadLeadSec) return false;
+		if (this.streamHost.usable && !this.downloadOnly.has(slotId)) {
+			this.media.preloadHead(slotId).catch(() => {});
+			return true;
+		}
+		// Download mode: the next track must arrive whole to start on time, if the policy allows.
+		void this.media
+			.getTrack(slotId)
+			.then((track) => {
+				if (track.info.size <= this.media.policy.fullPrefetchMaxBytes) this.downloadTrack(slotId, PRIORITY_BACKGROUND);
+			})
+			.catch(() => {});
+		return true;
+	}
+
+	isPreloaded(slotId: number): boolean {
+		if (this.streamHost.usable && !this.downloadOnly.has(slotId)) return this.media.hasHead(slotId);
+		return this.blobs.get(slotId)?.url != null;
 	}
 
 	retainTracks(slotIds: number[]): void {
+		this.media.retain(slotIds);
 		const keep = new Set(slotIds);
-		for (const [slotId, entry] of this.tracks) {
+		for (const [slotId, entry] of this.blobs) {
 			if (keep.has(slotId)) continue;
-			if (!entry.settled) this.sendControl({ t: "cancel", slotId, kind: "track" });
 			this.dropEntry(entry);
-			this.tracks.delete(slotId);
+			this.blobs.delete(slotId);
 		}
+	}
+
+	setPlayhead(slotId: number, position: number, duration: number): void {
+		this.media.setPlayhead(slotId, position, duration);
+	}
+
+	streamFailed(slotId: number, beforePlayback: boolean): boolean {
+		if (this.downloadOnly.has(slotId)) return false;
+		this.downloadOnly.add(slotId);
+		if (beforePlayback) {
+			// The browser cannot play what the worker serves: download whole tracks from now on.
+			this.streamHost.disable();
+			this.patch({ streaming: false });
+		}
+		console.warn(`[Remote] Streaming slot ${slotId} failed; downloading it whole instead`);
+		return true;
+	}
+
+	private downloadTrack(slotId: number, prio: number): BlobEntry {
+		const existing = this.blobs.get(slotId);
+		if (existing) {
+			existing.usedAt = Date.now();
+			return existing;
+		}
+		const entry = this.createEntry(slotId);
+		this.blobs.set(slotId, entry);
+		this.media
+			.download(slotId, prio, entry.cancel)
+			.then((blob) => entry.resolve(URL.createObjectURL(blob)))
+			.catch((err: Error) => {
+				entry.reject(err);
+				if (this.blobs.get(slotId) === entry) this.blobs.delete(slotId);
+			});
+		return entry;
 	}
 
 	resolveCoverUrl = async (status: EngineStatus): Promise<string | null> => {
@@ -245,15 +369,11 @@ export class SlaveBridge implements EngineBridge {
 		if (!slotId) return null;
 		let entry = this.covers.get(slotId);
 		if (!entry) {
-			entry = this.createEntry("cover", slotId);
-			this.covers.set(slotId, entry);
-			void this.requestTransfer(entry, {
-				t: "get-cover",
-				slotId,
-				torrentId: status.dbId,
-				folder: status.trackDir || "",
-			});
+			const created = this.createEntry(slotId);
+			entry = created;
+			this.covers.set(slotId, created);
 			this.pruneCovers();
+			void this.fetchCover(created, status);
 		}
 		entry.usedAt = Date.now();
 		try {
@@ -262,6 +382,46 @@ export class SlaveBridge implements EngineBridge {
 			return null;
 		}
 	};
+
+	private async fetchCover(entry: BlobEntry, status: EngineStatus) {
+		try {
+			await this.waitForLink();
+		} catch (err) {
+			entry.reject(err as Error);
+			if (this.covers.get(entry.slotId) === entry) this.covers.delete(entry.slotId);
+			return;
+		}
+		if (entry.settled) return;
+		const chunks: Uint8Array[] = [];
+		let mime = "image/jpeg";
+		const rid = this.nextRid();
+		entry.rid = rid;
+		this.transfers.set(rid, {
+			sink: {
+				onBegin: (_size, type) => {
+					mime = type || mime;
+				},
+				onData: (bytes) => chunks.push(bytes.slice()),
+				onEnd: () => entry.resolve(URL.createObjectURL(new Blob(chunks as BlobPart[], { type: mime }))),
+				onError: (err) => {
+					entry.reject(err);
+					if (this.covers.get(entry.slotId) === entry) this.covers.delete(entry.slotId);
+				},
+			},
+		});
+		const sent = this.sendControl({
+			t: "get-cover",
+			rid,
+			slotId: entry.slotId,
+			torrentId: status.dbId,
+			folder: status.trackDir || "",
+		});
+		if (!sent) {
+			this.transfers.delete(rid);
+			entry.reject(new LinkError("Your desktop is not reachable right now"));
+			if (this.covers.get(entry.slotId) === entry) this.covers.delete(entry.slotId);
+		}
+	}
 
 	// ==================== Signaling ====================
 
@@ -395,7 +555,6 @@ export class SlaveBridge implements EngineBridge {
 			const data = pc.createDataChannel(RTC_DATA_LABEL, { ordered: true });
 			data.binaryType = "arraybuffer";
 			this.control = control;
-			this.data = data;
 
 			pc.onicecandidate = (event) => {
 				if (this.pc !== pc || !event.candidate?.candidate) return;
@@ -488,7 +647,6 @@ export class SlaveBridge implements EngineBridge {
 		const pc = this.pc;
 		this.pc = null;
 		this.control = null;
-		this.data = null;
 		this.pendingCandidates = [];
 		if (pc) {
 			pc.onicecandidate = null;
@@ -505,21 +663,10 @@ export class SlaveBridge implements EngineBridge {
 			this.pendingRpc.delete(id);
 		}
 		for (const waiter of this.readyWaiters.splice(0)) waiter.reject(error);
-		this.incoming.clear();
-		// Finished blobs stay usable; unfinished transfers die with the link.
-		for (const [slotId, entry] of this.tracks) {
-			if (!entry.settled) {
-				entry.reject(error);
-				this.tracks.delete(slotId);
-			}
-		}
-		for (const [slotId, entry] of this.covers) {
-			if (!entry.settled) {
-				entry.reject(error);
-				this.covers.delete(slotId);
-			}
-		}
-		if (this.snapshot.transfer) this.patch({ transfer: null });
+		// Transfers die with the link; the media cache re-requests what it still needs once it is back.
+		const transfers = [...this.transfers.values()];
+		this.transfers.clear();
+		for (const transfer of transfers) transfer.sink.onError(error);
 	}
 
 	private waitForLink(timeoutMs = LINK_WAIT_MS): Promise<void> {
@@ -582,6 +729,9 @@ export class SlaveBridge implements EngineBridge {
 		switch (message.t) {
 			case "welcome":
 				this.patch({ masterName: message.masterName || "Desktop" });
+				if ((message.version || 0) < RTC_PROTOCOL_VERSION) {
+					this.patch({ error: "Your desktop app is out of date: update Torrent Radio Desktop to stream to this device" });
+				}
 				break;
 			case "status":
 				this.lastStatus = message.s;
@@ -603,7 +753,27 @@ export class SlaveBridge implements EngineBridge {
 
 	// ==================== Transfers ====================
 
-	private createEntry(kind: TransferKind, slotId: number): BlobEntry {
+	private nextRid(): number {
+		this.ridSeq = (this.ridSeq % 0x7fffffff) + 1;
+		return this.ridSeq;
+	}
+
+	/** Asks the desktop for bytes `start..end` of a slot's file; returns a cancel function. */
+	private requestRange(slotId: number, start: number, end: number, prio: number, sink: TransferSink): () => void {
+		const rid = this.nextRid();
+		this.transfers.set(rid, { sink });
+		if (!this.sendControl({ t: "get-range", rid, slotId, start, end, prio })) {
+			this.transfers.delete(rid);
+			// Reported asynchronously, like every other transfer outcome.
+			queueMicrotask(() => sink.onError(new LinkError("Your desktop is not reachable right now")));
+			return () => {};
+		}
+		return () => {
+			if (this.transfers.delete(rid)) this.sendControl({ t: "cancel", rid });
+		};
+	}
+
+	private createEntry(slotId: number): BlobEntry {
 		let resolve!: (url: string) => void;
 		let reject!: (err: Error) => void;
 		const promise = new Promise<string>((res, rej) => {
@@ -613,14 +783,18 @@ export class SlaveBridge implements EngineBridge {
 		// Callers may drop interest before the transfer finishes.
 		promise.catch(() => {});
 		const entry: BlobEntry = {
-			kind,
 			slotId,
 			url: null,
 			promise,
 			settled: false,
 			usedAt: Date.now(),
+			cancel: { cancelled: false },
+			rid: null,
 			resolve: (url) => {
-				if (entry.settled) return;
+				if (entry.settled) {
+					URL.revokeObjectURL(url);
+					return;
+				}
 				entry.settled = true;
 				entry.url = url;
 				resolve(url);
@@ -634,27 +808,11 @@ export class SlaveBridge implements EngineBridge {
 		return entry;
 	}
 
-	private async requestTransfer(entry: BlobEntry, message: SlaveToMasterMessage) {
-		try {
-			await this.waitForLink();
-		} catch (err) {
-			entry.reject(err as Error);
-			this.forgetEntry(entry);
-			return;
-		}
-		if (entry.settled) return;
-		if (!this.sendControl(message)) {
-			entry.reject(new LinkError("Your desktop is not reachable right now"));
-			this.forgetEntry(entry);
-		}
-	}
-
-	private forgetEntry(entry: BlobEntry) {
-		const map = entry.kind === "track" ? this.tracks : this.covers;
-		if (map.get(entry.slotId) === entry) map.delete(entry.slotId);
-	}
-
 	private dropEntry(entry: BlobEntry) {
+		entry.cancel.cancelled = true;
+		if (!entry.settled && entry.rid !== null && this.transfers.delete(entry.rid)) {
+			this.sendControl({ t: "cancel", rid: entry.rid });
+		}
 		entry.reject(new LinkError("Transfer cancelled"));
 		if (entry.url) URL.revokeObjectURL(entry.url);
 		entry.url = null;
@@ -664,7 +822,6 @@ export class SlaveBridge implements EngineBridge {
 		if (this.covers.size <= MAX_COVERS) return;
 		const oldest = Array.from(this.covers.values()).sort((a, b) => a.usedAt - b.usedAt);
 		for (const entry of oldest.slice(0, this.covers.size - MAX_COVERS)) {
-			if (!entry.settled) this.sendControl({ t: "cancel", slotId: entry.slotId, kind: "cover" });
 			this.dropEntry(entry);
 			this.covers.delete(entry.slotId);
 		}
@@ -678,64 +835,26 @@ export class SlaveBridge implements EngineBridge {
 		}
 		const frame = decodeFrame(raw);
 		if (!frame) return;
-		const transfer = this.incoming.get(frame.tx);
-		if (!transfer) return;
-		transfer.chunks.push(frame.payload);
-		transfer.bytes += frame.payload.byteLength;
-		const now = performance.now();
-		if (now - this.lastProgressEmit > PROGRESS_THROTTLE_MS) {
-			this.lastProgressEmit = now;
-			this.patch({ transfer: this.describeTransfer(transfer) });
-		}
-	}
-
-	private describeTransfer(transfer: IncomingTransfer): RemoteTransferInfo {
-		return { kind: transfer.kind, slotId: transfer.slotId, name: transfer.name, bytes: transfer.bytes, size: transfer.size };
+		this.transfers.get(frame.rid)?.sink.onData(frame.payload);
 	}
 
 	private handleTransferMessage(message: MasterToSlaveMessage) {
 		switch (message.t) {
-			case "tx-begin": {
-				const map = message.kind === "track" ? this.tracks : this.covers;
-				const entry = map.get(message.slotId);
-				if (!entry || entry.settled) {
-					this.sendControl({ t: "cancel", slotId: message.slotId, kind: message.kind });
-					return;
-				}
-				const transfer: IncomingTransfer = {
-					tx: message.tx,
-					kind: message.kind,
-					slotId: message.slotId,
-					size: message.size,
-					mime: message.mime || (message.kind === "track" ? "audio/mpeg" : "image/jpeg"),
-					name: message.name,
-					chunks: [],
-					bytes: 0,
-				};
-				this.incoming.set(message.tx, transfer);
-				if (message.kind === "track") this.patch({ transfer: this.describeTransfer(transfer) });
+			case "tx-begin":
+				this.transfers.get(message.rid)?.sink.onBegin?.(message.size, message.mime);
 				break;
-			}
 			case "tx-end": {
-				const transfer = this.incoming.get(message.tx);
+				const transfer = this.transfers.get(message.rid);
 				if (!transfer) return;
-				this.incoming.delete(message.tx);
-				const map = transfer.kind === "track" ? this.tracks : this.covers;
-				const entry = map.get(transfer.slotId);
-				if (transfer.kind === "track") this.patch({ transfer: null });
-				if (!entry || entry.settled) return;
-				const blob = new Blob(transfer.chunks as BlobPart[], { type: transfer.mime });
-				entry.resolve(URL.createObjectURL(blob));
+				this.transfers.delete(message.rid);
+				transfer.sink.onEnd();
 				break;
 			}
 			case "tx-error": {
-				this.incoming.delete(message.tx);
-				const map = message.kind === "track" ? this.tracks : this.covers;
-				const entry = map.get(message.slotId);
-				if (message.kind === "track") this.patch({ transfer: null });
-				if (!entry || entry.settled) return;
-				entry.reject(new Error(message.e || "Transfer failed"));
-				map.delete(message.slotId);
+				const transfer = this.transfers.get(message.rid);
+				if (!transfer) return;
+				this.transfers.delete(message.rid);
+				transfer.sink.onError(new Error(message.e || "Transfer failed"));
 				break;
 			}
 			default:

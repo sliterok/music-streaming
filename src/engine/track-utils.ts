@@ -165,7 +165,7 @@ export function pickTrackFromCandidates<T extends NamedFile>(candidates: T[], op
 		if (found) return found;
 	}
 
-	const shuffleMode = options.shuffleMode || "radio";
+	const shuffleMode = options.shuffleMode || "sequential";
 	const loopMode = options.loopMode || "off";
 
 	if (shuffleMode === "radio") {

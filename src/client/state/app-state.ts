@@ -1,3 +1,14 @@
+import {
+	describeStation,
+	emptyStationFilter,
+	findPreset,
+	isOpenStation,
+	normalizeStationFilter,
+	type FilterPreview,
+	type GenreCount,
+	type StationFilter,
+	type StationPreset,
+} from "../../shared/station-filter.ts";
 import type {
 	ActiveFilterState,
 	AudioFileEntry,
@@ -13,7 +24,6 @@ import type {
 	ShuffleMode,
 	UserProfile,
 } from "../../shared/types.ts";
-import type { ConstructorFilter } from "../api/vds.ts";
 import type { RemoteLinkSnapshot } from "../bridge/slave-bridge.ts";
 import { Store } from "./store.ts";
 
@@ -97,6 +107,8 @@ export interface AppState {
 	currentTime: number;
 	duration: number;
 	bufferedFrac: number;
+	/** Another device of the account is playing; the time shown is its playhead. */
+	remotePlayer: string | null;
 
 	favorites: FavoriteItem[];
 	favoritesLoaded: boolean;
@@ -106,11 +118,19 @@ export interface AppState {
 	library: LibraryState;
 	releaseCounts: ReleaseCounts | null;
 
-	genres: string[];
+	/** Catalog genres with their release counts, by name. */
+	genreCounts: GenreCount[];
+	/** Decades the catalog spans, oldest first (1990 = the 1990s). */
+	catalogDecades: number[];
 	activeFilter: ActiveFilterState | null;
-	tuner: ConstructorFilter;
-	tunerCount: number | null;
+	/** The tuner's working copy; it only plays once tuned. */
+	tuner: StationFilter;
+	tunerPreview: FilterPreview | null;
+	tunerPreviewLoading: boolean;
 	tunerApplying: boolean;
+	/** The saved station the tuner was loaded from or last saved as. */
+	tunerPresetId: number | null;
+	presets: StationPreset[];
 
 	drawer: DrawerState;
 	engineStats: EngineStatsPayload | null;
@@ -127,8 +147,8 @@ export interface AppState {
 
 export const DEFAULT_RELEASE_URL = "https://github.com/sliterok/music-streaming/releases/latest";
 
-export function emptyTuner(): ConstructorFilter {
-	return { conjunction: "AND", groups: [], yearFrom: null, yearTo: null };
+export function emptyTuner(): StationFilter {
+	return emptyStationFilter();
 }
 
 export const store = new Store<AppState>({
@@ -147,12 +167,13 @@ export const store = new Store<AppState>({
 	isPlaying: false,
 	playLabel: null,
 	swarm: "buffering",
-	shuffleMode: "radio",
+	shuffleMode: "sequential",
 	loopMode: "off",
 	volume: 0.9,
 	currentTime: 0,
 	duration: 0,
 	bufferedFrac: 0,
+	remotePlayer: null,
 
 	favorites: [],
 	favoritesLoaded: false,
@@ -172,11 +193,15 @@ export const store = new Store<AppState>({
 	},
 	releaseCounts: null,
 
-	genres: [],
+	genreCounts: [],
+	catalogDecades: [],
 	activeFilter: null,
 	tuner: emptyTuner(),
-	tunerCount: null,
+	tunerPreview: null,
+	tunerPreviewLoading: false,
 	tunerApplying: false,
+	tunerPresetId: null,
+	presets: [],
 
 	drawer: { kind: "idle" },
 	engineStats: null,
@@ -207,13 +232,17 @@ export function isReleaseFavorite(favorites: FavoriteItem[], torrentId: number |
 	return favorites.some((f) => f.type === "release" && Number(f.torrent_id) === Number(torrentId));
 }
 
-export function describeActiveFilter(filter: ActiveFilterState | null): string {
-	let desc = "All Releases";
-	const groups = filter?.genreConstructor?.groups ?? [];
-	const nonEmpty = groups.filter((g) => g.genres && g.genres.length > 0);
-	if (nonEmpty.length > 0) desc = nonEmpty.map((g) => g.genres.join("/")).join(" & ");
-	const from = filter?.yearFrom;
-	const to = filter?.yearTo;
-	if (from || to) desc += ` (${from || "…"}–${to || "…"})`;
-	return `Station: ${desc}`;
+/** The station that is playing, also from servers that only report genres and an era. */
+export function activeStation(filter: ActiveFilterState | null): StationFilter {
+	if (!filter) return emptyStationFilter();
+	return normalizeStationFilter(
+		filter.station ?? { genreConstructor: filter.genreConstructor, yearFrom: filter.yearFrom, yearTo: filter.yearTo },
+	);
+}
+
+export function describeActiveFilter(filter: ActiveFilterState | null, presets: readonly StationPreset[] = []): string {
+	const station = activeStation(filter);
+	const preset = findPreset(presets, station);
+	if (preset) return `Station: ${preset.name}`;
+	return `Station: ${isOpenStation(station) ? "All Releases" : describeStation(station)}`;
 }

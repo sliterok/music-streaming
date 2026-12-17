@@ -1,8 +1,8 @@
 # Torrent Radio
 
-An open-source internet radio that plays music straight from BitTorrent. Pick a station
-(genres and eras) and Torrent Radio streams tracks from a large catalog of music releases,
-prefetching the next one while the current one plays.
+An open-source internet radio that plays music straight from BitTorrent. Tune a station
+(genres, eras, title words, your likes) and Torrent Radio streams tracks from a large catalog
+of music releases, prefetching the next one while the current one plays.
 
 - **Desktop app (Windows, Linux, macOS):** runs the BitTorrent engine on your machine and
   plays everything locally. It lives in the system tray when you close the window.
@@ -45,14 +45,23 @@ flowchart LR
 2. **Playback.** One persistent `<audio>` element plays the engine's HTTP stream. Track changes
    swap `src` straight to the prefetched track, a silent keepalive bridges any gap, and media
    metadata is updated in place. Windows SMTC and Android media controls stay attached
-   across tracks.
+   across tracks. A track you switch away from stops at once, even while the engine is
+   still answering. Long mixes (over 64 MB) are prefetched only up to their first 12 MB until
+   they actually play.
 3. **Remote devices.** When you sign in on the desktop, the engine joins a signaling room
    scoped to your GitHub account (one Master, up to 8 Slaves). A signed-in phone opens a
    WebRTC connection to it (Cloudflare STUN, plus Cloudflare Realtime TURN when configured).
-   Control messages and audio travel over DataChannels. The phone receives the current and
-   next track as Blobs, so lock-screen playback and scrubbing are native.
-4. **Catalog and accounts** live on the VDS: the release catalog, Radio Tuner rules, favorites,
-   history, and GitHub sign-in.
+   Control messages and audio travel over DataChannels. The phone requests byte ranges, and a
+   service worker serves them to the `<audio>` element as an ordinary seekable stream. Playback
+   starts after the first few hundred kilobytes, and skipping never waits for a whole file.
+   Only the audio around the playhead is fetched (about a minute ahead, less with the data
+   saver), plus the start of the next track. Service workers need a secure origin (HTTPS or
+   `localhost`); elsewhere the phone falls back to downloading each track whole.
+4. **Catalog and accounts** live on the VDS: the release catalog, stations and saved presets,
+   favorites, history, and GitHub sign-in.
+
+The desktop↔phone protocol is versioned (currently v2). After updating the site, update the
+desktop app as well; a phone tells you when the desktop it reaches is out of date.
 
 ## Features
 
@@ -63,7 +72,7 @@ flowchart LR
   - **Desktop:** live swarm metrics, prefetch state, memory/cache use, connected devices
     (device, Direct vs TURN path, rate, bytes sent, RTT, current transfer, Disconnect)
     and seeding controls.
-  - **Remote device:** a compact link status card.
+  - **Remote device:** link status and the mobile-data setting.
 - **Seeding** is off by default. You can seed only the current file, the last *N* releases,
   or recent releases up to a size limit. Cached torrents are shown with per-torrent stats
   and can be removed.
@@ -72,7 +81,22 @@ flowchart LR
   itself in.
 - **Magnet links** ("Open in torrent client") are handed to the OS from inside the app.
 - **Playback handover:** starting playback on one device pauses it on the others, so
-  the shared engine only advances once.
+  the shared engine only advances once. The device that takes over resumes where the other
+  one was, and idle devices show the playing device's position live.
+- **Radio Tuner:**
+  - Rules: genre groups (match any or all of them), genres to never play, an era (decade
+    chips or exact years), words a release title must or must not contain, and switches for
+    *liked only* and *not heard yet*. A "not heard yet" station replays once everything has
+    been heard.
+  - Live preview: the number of matching releases, a random sample you can play right away,
+    and the most common genres in the pool, one click to narrow to or exclude.
+  - Saved stations (presets) are kept per account. Switch between them from the station chip
+    on Now Playing.
+- **Shuffle is off by default:** each release plays in order. *Next release* (button or `N`)
+  moves on to another release; shuffle can still pick tracks across or within releases.
+- **Data saver** on remote devices: *Auto* (on for cellular connections or when the phone's
+  data saver is on), *Always* or *Off*. With it on, read-ahead shrinks to about 20 seconds,
+  and the next track's start is fetched only near the end of the current one.
 
 ## Repository layout
 
@@ -149,11 +173,20 @@ native WebRTC addon needs). It packages NSIS + portable zip, `.deb`/`.rpm`/AppIm
 
 ```sh
 pnpm typecheck      # strict tsc over server, engine, shell, client and tests
-pnpm test           # bun test
+pnpm test           # bun test --isolate
 pnpm check          # typecheck + test + web build
 ```
 
 `.github/workflows/ci.yml` runs the same checks on pushes and pull requests.
+
+- **Test isolation:** tests run with `--isolate` (a fresh global per file). The engine tests
+  run a real WebTorrent client, and handles it leaves behind after `destroy()` could
+  otherwise crash later files.
+- **Electrobun SDK types:** `electrobun prepare` projects the SDK into the git-ignored
+  `.hutch/devkit`. Until it has run, `tsconfig.json` resolves `electrobun` to
+  `types/electrobun.d.ts`, which declares the part of the SDK the shell uses, so
+  `pnpm typecheck` works on a fresh checkout. The release workflow prepares the devkit first
+  and typechecks the shell against the real SDK.
 
 ## Security model
 

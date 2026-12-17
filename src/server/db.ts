@@ -1,7 +1,15 @@
+import {
+	cleanPresetName,
+	normalizeStationFilter,
+	STATION_LIMITS,
+	type FilterPreview,
+	type GenreCount,
+	type StationFilter,
+	type StationPreset,
+} from "../shared/station-filter.ts";
 import type {
 	FavoriteItem,
 	GenreConstructorQuery,
-	GenreGroup,
 	HistoryItem,
 	LoopMode,
 	ReleaseItem,
@@ -118,7 +126,7 @@ db.exec(`
     playback_duration REAL DEFAULT 0,
     playback_state TEXT DEFAULT 'paused',
     shuffle INTEGER DEFAULT 0,
-    shuffle_mode TEXT DEFAULT 'radio',
+    shuffle_mode TEXT DEFAULT 'sequential',
     loop_mode TEXT DEFAULT 'off',
     active_device_id TEXT,
     last_torrent_id INTEGER,
@@ -181,7 +189,11 @@ if (!userSettingsCols.includes("shuffle")) {
 	db.exec("ALTER TABLE user_settings ADD COLUMN shuffle INTEGER DEFAULT 0");
 }
 if (!userSettingsCols.includes("shuffle_mode")) {
-	db.exec("ALTER TABLE user_settings ADD COLUMN shuffle_mode TEXT DEFAULT 'radio'");
+	// Carry the legacy on/off flag over instead of stamping a default onto existing listeners.
+	db.exec("ALTER TABLE user_settings ADD COLUMN shuffle_mode TEXT");
+	db.exec(
+		"UPDATE user_settings SET shuffle_mode = CASE WHEN shuffle THEN 'radio' ELSE 'sequential' END WHERE shuffle_mode IS NULL",
+	);
 }
 if (!userSettingsCols.includes("active_device_id")) {
 	db.exec("ALTER TABLE user_settings ADD COLUMN active_device_id TEXT");
@@ -201,9 +213,24 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_status_year_end ON torrents(status, year_end);
 `);
 
-const rawGenresStmt = db.prepare<{ genre: string | null }>(`
-  SELECT DISTINCT genre FROM torrents
+db.exec(`
+  CREATE INDEX IF NOT EXISTS idx_history_user_torrent ON play_history(user_id, torrent_id);
+
+  CREATE TABLE IF NOT EXISTS station_presets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    filter_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_station_presets_user ON station_presets(user_id);
+`);
+
+const genreCountsStmt = db.prepare<{ genre: string | null; n: number }>(`
+  SELECT genre, COUNT(*) AS n FROM torrents
   WHERE status = 'active' AND genre IS NOT NULL AND TRIM(genre) != ''
+  GROUP BY genre
 `);
 
 const distinctYearsStmt = db.prepare<{ year: number }>(`
@@ -213,14 +240,35 @@ const distinctYearsStmt = db.prepare<{ year: number }>(`
   ORDER BY year ASC
 `);
 
-const pickStmtCache = new Map<string, SqlStatement<ReleaseItem>>();
-const countStmtCache = new Map<string, SqlStatement<{ count: number }>>();
+const statementCache = new Map<string, SqlStatement>();
+
+/** Station queries differ only in clause shape, so a few prepared statements cover them. */
+function cachedStatement<TRow>(sql: string): SqlStatement<TRow> {
+	let stmt = statementCache.get(sql);
+	if (!stmt) {
+		if (statementCache.size >= 256) statementCache.clear();
+		stmt = db.prepare<TRow>(sql);
+		statementCache.set(sql, stmt);
+	}
+	return stmt as SqlStatement<TRow>;
+}
+
+/** Totals per canonical genre from `(stored genre string, row count)` pairs. */
+function tallyGenres(rows: Iterable<{ genre: string | null; n: number }>): Map<string, number> {
+	const totals = new Map<string, number>();
+	for (const row of rows) {
+		for (const genre of normalizeGenreList(row.genre)) totals.set(genre, (totals.get(genre) ?? 0) + row.n);
+	}
+	return totals;
+}
 
 export interface FilterInput {
-	excludeId1?: number;
-	excludeId2?: number;
 	excludeIds?: number[];
 	limit?: number;
+	/** The station to match; without it the legacy genre and era fields below are read. */
+	station?: unknown;
+	/** Whose likes and history `likedOnly` / `unplayedOnly` consult. */
+	userId?: number;
 	genreConstructor?: GenreConstructorQuery | null;
 	genres?: string[] | string | null;
 	genre?: string | null;
@@ -233,212 +281,108 @@ export interface FilterInput {
 }
 
 export function normalizeGenreQuery(input: unknown): GenreConstructorQuery {
-	if (!input) {
-		return { conjunction: "AND", groups: [] };
-	}
+	const { conjunction, groups } = normalizeStationFilter(typeof input === "string" ? { genres: input } : input);
+	return { conjunction, groups };
+}
 
-	if (
-		typeof input === "object" &&
-		input !== null &&
-		Array.isArray((input as { groups?: unknown }).groups)
-	) {
-		const obj = input as {
-			conjunction?: unknown;
-			groups: Array<{ operator?: unknown; genres?: unknown } | null>;
-		};
-		const conjunction: "AND" | "OR" =
-			String(obj.conjunction).toUpperCase() === "OR" ? "OR" : "AND";
-		const groups: GenreGroup[] = [];
+export function stationFromInput(params: FilterInput): StationFilter {
+	if (params.station !== undefined && params.station !== null) return normalizeStationFilter(params.station);
+	return normalizeStationFilter({
+		genreConstructor: params.genreConstructor,
+		conjunction: params.conjunction,
+		groups: params.groups,
+		genres: params.genres,
+		genre: params.genre,
+		genreMode: params.genreMode,
+		yearFrom: params.yearFrom,
+		yearTo: params.yearTo,
+		year: params.year,
+	});
+}
 
-		for (const grp of obj.groups) {
-			if (!grp) continue;
-			const operator: "AND" | "OR" =
-				String(grp.operator).toUpperCase() === "AND" ? "AND" : "OR";
-			const rawList = Array.isArray(grp.genres)
-				? grp.genres
-				: typeof grp.genres === "string"
-					? grp.genres.split(/[,/|;]/)
-					: [];
+/** SQLite's lower() folds ASCII only, so other scripts also try their usual capitalizations. */
+function caseVariants(term: string): string[] {
+	const lower = term.toLowerCase();
+	if (!/[^\x00-\x7f]/.test(term)) return [lower];
+	const sentence = lower.charAt(0).toUpperCase() + lower.slice(1);
+	const title = lower.replace(/(^|[^\p{L}\p{N}'])(\p{L})/gu, (_m, lead: string, letter: string) => lead + letter.toUpperCase());
+	return Array.from(new Set([lower, term, sentence, title, term.toUpperCase()]));
+}
 
-			const cleanGenres = Array.from(
-				new Set(
-					rawList
-						.map((g) => (typeof g === "string" ? g.trim() : ""))
-						.filter((g) => g.length > 0 && g.toLowerCase() !== "all"),
-				),
-			).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
+const GENRE_HAYSTACK = "(',' || replace(lower(genre), ', ', ',') || ',')";
 
-			if (cleanGenres.length > 0) {
-				groups.push({ operator, genres: cleanGenres });
-			}
-		}
-
-		return { conjunction, groups };
-	}
-
-	let rawList: unknown[] = [];
-	if (typeof input === "string" && input.trim()) {
-		rawList = input.split(/[,/|;]/);
-	} else if (typeof input === "object" && input !== null) {
-		const obj = input as { genres?: unknown; genre?: unknown; genreMode?: unknown };
-		if (Array.isArray(obj.genres)) {
-			rawList = obj.genres;
-		} else if (typeof obj.genres === "string" && obj.genres.trim()) {
-			rawList = obj.genres.split(/[,/|;]/);
-		} else if (typeof obj.genre === "string" && obj.genre.trim()) {
-			rawList = [obj.genre];
-		}
-	}
-
-	const cleanGenres = Array.from(
-		new Set(
-			rawList
-				.map((g) => (typeof g === "string" ? g.trim() : ""))
-				.filter((g) => g.length > 0 && g.toLowerCase() !== "all"),
-		),
-	).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
-
-	if (cleanGenres.length === 0) {
-		return { conjunction: "AND", groups: [] };
-	}
-
-	const rawMode =
-		typeof input === "object" && input !== null
-			? (input as { genreMode?: unknown }).genreMode
-			: "OR";
-	const operator: "AND" | "OR" = String(rawMode).toUpperCase() === "AND" ? "AND" : "OR";
-	return {
-		conjunction: "AND",
-		groups: [{ operator, genres: cleanGenres }],
+/** `AND …` clauses that select a station's releases, appended after `WHERE status = 'active'`. */
+function buildStationWhere(filter: StationFilter, userId: number): { sql: string; params: Record<string, unknown> } {
+	const clauses: string[] = [];
+	const params: Record<string, unknown> = {};
+	const bind = (name: string, value: unknown) => {
+		params[name] = value;
+		return `@${name}`;
 	};
-}
+	const hasGenre = (name: string, genre: string) => `instr(${GENRE_HAYSTACK}, ',' || lower(${bind(name, genre)}) || ',') > 0`;
+	const titleHas = (name: string, term: string) =>
+		`(${caseVariants(term)
+			.map((variant, v) =>
+				v === 0
+					? `instr(lower(title), ${bind(`${name}_${v}`, variant)}) > 0`
+					: `instr(title, ${bind(`${name}_${v}`, variant)}) > 0`,
+			)
+			.join(" OR ")})`;
 
-function buildGenreSQLClause(query: GenreConstructorQuery | null): string {
-	if (!query || !query.groups || query.groups.length === 0) {
-		return "";
+	const groups = filter.groups.map(
+		(group, i) => `(${group.genres.map((genre, j) => hasGenre(`g_${i}_${j}`, genre)).join(` ${group.operator} `)})`,
+	);
+	if (groups.length > 0) clauses.push(`(${groups.join(` ${filter.conjunction} `)})`);
+	if (filter.excludeGenres.length > 0) {
+		const any = filter.excludeGenres.map((genre, k) => hasGenre(`xg_${k}`, genre)).join(" OR ");
+		clauses.push(`(genre IS NULL OR NOT (${any}))`);
 	}
-
-	const groupClauses: string[] = [];
-	for (let i = 0; i < query.groups.length; i++) {
-		const grp = query.groups[i]!;
-		const conditions: string[] = [];
-
-		for (let j = 0; j < grp.genres.length; j++) {
-			conditions.push(
-				`instr(',' || replace(lower(genre), ', ', ',') || ',', ',' || lower(@g_${i}_${j}) || ',') > 0`,
-			);
-		}
-
-		if (conditions.length > 0) {
-			groupClauses.push(`(${conditions.join(` ${grp.operator} `)})`);
-		}
+	if (filter.titleInclude.length > 0) {
+		clauses.push(`(${filter.titleInclude.map((term, k) => titleHas(`ti_${k}`, term)).join(" OR ")})`);
 	}
-
-	if (groupClauses.length === 0) return "";
-	return `AND (${groupClauses.join(` ${query.conjunction} `)})`;
-}
-
-function getGenreCacheKey(query: GenreConstructorQuery | null): string {
-	if (!query || !query.groups || query.groups.length === 0) return "none";
-	const parts = query.groups.map((g) => `${g.operator}:${g.genres.length}`);
-	return `${query.conjunction}_${parts.join("_")}`;
-}
-
-function getPickActiveStmt(query: GenreConstructorQuery): SqlStatement<ReleaseItem> {
-	const key = getGenreCacheKey(query);
-	let stmt = pickStmtCache.get(key);
-	if (stmt) return stmt;
-
-	const genreClause = buildGenreSQLClause(query);
-	const sql = `
-    SELECT * FROM torrents
-    WHERE status = 'active'
-      AND id != @excludeId1
-      AND id != @excludeId2
-      ${genreClause}
-      AND (@yearFrom IS NULL OR (year_end IS NOT NULL AND year_end >= @yearFrom))
-      AND (@yearTo IS NULL OR (year_start IS NOT NULL AND year_start <= @yearTo))
-    ORDER BY last_played ASC, RANDOM()
-    LIMIT 1
-  `;
-
-	stmt = db.prepare<ReleaseItem>(sql);
-	pickStmtCache.set(key, stmt);
-	return stmt;
-}
-
-function getCountMatchingStmt(query: GenreConstructorQuery): SqlStatement<{ count: number }> {
-	const key = getGenreCacheKey(query);
-	let stmt = countStmtCache.get(key);
-	if (stmt) return stmt;
-
-	const genreClause = buildGenreSQLClause(query);
-	const sql = `
-    SELECT COUNT(*) AS count FROM torrents
-    WHERE status = 'active'
-      ${genreClause}
-      AND (@yearFrom IS NULL OR (year_end IS NOT NULL AND year_end >= @yearFrom))
-      AND (@yearTo IS NULL OR (year_start IS NOT NULL AND year_start <= @yearTo))
-  `;
-
-	stmt = db.prepare<{ count: number }>(sql);
-	countStmtCache.set(key, stmt);
-	return stmt;
-}
-
-function normalizeFilterParams(params: FilterInput | number = {}) {
-	let excludeId1 = 0;
-	let excludeId2 = 0;
-	let yearFrom: number | null = null;
-	let yearTo: number | null = null;
-
-	if (typeof params === "number") {
-		excludeId1 = params;
-		return {
-			excludeId1,
-			excludeId2: 0,
-			genreQuery: { conjunction: "AND" as const, groups: [] },
-			yearFrom: null,
-			yearTo: null,
-		};
+	if (filter.titleExclude.length > 0) {
+		clauses.push(`NOT (${filter.titleExclude.map((term, k) => titleHas(`tx_${k}`, term)).join(" OR ")})`);
 	}
-
-	const parseYear = (val: unknown): number | null => {
-		if (val === null || val === undefined || val === "" || String(val).toLowerCase() === "all") {
-			return null;
-		}
-		const num = parseInt(String(val), 10);
-		return Number.isInteger(num) && num > 0 ? num : null;
-	};
-
-	if (typeof params === "object" && params !== null) {
-		excludeId1 = params.excludeId1 ?? 0;
-		excludeId2 = params.excludeId2 ?? 0;
-
-		const rawFrom =
-			params.yearFrom !== undefined ? params.yearFrom : params.genreConstructor?.yearFrom;
-		const rawTo = params.yearTo !== undefined ? params.yearTo : params.genreConstructor?.yearTo;
-
-		if (rawFrom !== undefined || rawTo !== undefined) {
-			yearFrom = parseYear(rawFrom);
-			yearTo = parseYear(rawTo);
-		} else if (params.year !== undefined) {
-			const y = parseYear(params.year);
-			yearFrom = y;
-			yearTo = y;
-		}
+	if (filter.yearFrom !== null) clauses.push(`(year_end IS NOT NULL AND year_end >= ${bind("yearFrom", filter.yearFrom)})`);
+	if (filter.yearTo !== null) clauses.push(`(year_start IS NOT NULL AND year_start <= ${bind("yearTo", filter.yearTo)})`);
+	if (filter.likedOnly) {
+		clauses.push(`id IN (SELECT torrent_id FROM favorites WHERE user_id = ${bind("userId", userId)} AND torrent_id IS NOT NULL)`);
 	}
-
-	const genreQuery = normalizeGenreQuery(params.genreConstructor || params);
-
-	if (yearFrom !== null && yearTo !== null && yearFrom > yearTo) {
-		const tmp = yearFrom;
-		yearFrom = yearTo;
-		yearTo = tmp;
+	if (filter.unplayedOnly) {
+		clauses.push(
+			`id NOT IN (SELECT torrent_id FROM play_history WHERE user_id = ${bind("userId", userId)} AND torrent_id IS NOT NULL)`,
+		);
 	}
-
-	return { excludeId1, excludeId2, genreQuery, yearFrom, yearTo };
+	return { sql: clauses.map((c) => `\n      AND ${c}`).join(""), params };
 }
+
+/** A request the catalog refuses; `status` is the HTTP status to answer with. */
+export class CatalogInputError extends Error {
+	readonly status: number;
+	constructor(message: string, status = 400) {
+		super(message);
+		this.status = status;
+	}
+}
+
+interface PresetRow {
+	id: number;
+	user_id: number;
+	name: string;
+	filter_json: string;
+	created_at: number;
+	updated_at: number;
+}
+
+function toPreset(row: PresetRow): StationPreset {
+	let raw: unknown = null;
+	try {
+		raw = JSON.parse(row.filter_json);
+	} catch {}
+	return { id: row.id, name: row.name, filter: normalizeStationFilter(raw), createdAt: row.created_at, updatedAt: row.updated_at };
+}
+
+const sameName = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
 export interface PrevHistoryRow extends HistoryItem {
 	release_title?: string | null;
@@ -460,79 +404,26 @@ export const statements = {
       year_end = COALESCE(excluded.year_end, torrents.year_end)
   `),
 
-	pickRandomActive: {
-		get: (params: FilterInput | number = {}): ReleaseItem | undefined => {
-			const normalized = normalizeFilterParams(params);
-			const stmt = getPickActiveStmt(normalized.genreQuery);
-			const queryParams: Record<string, unknown> = {
-				excludeId1: normalized.excludeId1,
-				excludeId2: normalized.excludeId2,
-				yearFrom: normalized.yearFrom,
-				yearTo: normalized.yearTo,
-			};
-
-			for (let i = 0; i < normalized.genreQuery.groups.length; i++) {
-				const grp = normalized.genreQuery.groups[i]!;
-				for (let j = 0; j < grp.genres.length; j++) {
-					queryParams[`g_${i}_${j}`] = grp.genres[j];
-				}
-			}
-			return stmt.get(queryParams);
-		},
-	},
-
+	/** Up to `limit` releases of the station, least recently played first. */
 	pickRandomActiveBatch(params: FilterInput = {}): ReleaseItem[] {
-		const normalized = normalizeFilterParams(params);
+		const where = buildStationWhere(stationFromInput(params), params.userId ?? 1);
 		const rawLimit = Number(params.limit ?? 8);
 		const limit = Number.isInteger(rawLimit) ? Math.max(1, Math.min(25, rawLimit)) : 8;
-
-		const excludeSet = new Set<number>();
-		if (normalized.excludeId1) excludeSet.add(Number(normalized.excludeId1));
-		if (normalized.excludeId2) excludeSet.add(Number(normalized.excludeId2));
-		if (Array.isArray(params.excludeIds)) {
-			for (const id of params.excludeIds) {
-				const num = Number(id);
-				if (Number.isInteger(num) && num > 0) excludeSet.add(num);
-			}
-		}
-		const excludeList = Array.from(excludeSet).slice(0, 50);
-
-		const genreClause = buildGenreSQLClause(normalized.genreQuery);
-		const excludeClause =
-			excludeList.length > 0
-				? `AND id NOT IN (${excludeList.map((_, idx) => `@ex_${idx}`).join(", ")})`
-				: "";
-
-		const sql = `
+		const exclude = Array.from(
+			new Set((params.excludeIds ?? []).map(Number).filter((id) => Number.isInteger(id) && id > 0)),
+		).slice(0, 50);
+		const sqlParams: Record<string, unknown> = { ...where.params, limit };
+		exclude.forEach((id, idx) => {
+			sqlParams[`ex_${idx}`] = id;
+		});
+		const excludeSql = exclude.length > 0 ? `\n      AND id NOT IN (${exclude.map((_, idx) => `@ex_${idx}`).join(", ")})` : "";
+		return cachedStatement<ReleaseItem>(`
       SELECT id, title, magnet, genre, year, year_start, year_end, file_list, last_played
       FROM torrents
-      WHERE status = 'active'
-        ${excludeClause}
-        ${genreClause}
-        AND (@yearFrom IS NULL OR (year_end IS NOT NULL AND year_end >= @yearFrom))
-        AND (@yearTo IS NULL OR (year_start IS NOT NULL AND year_start <= @yearTo))
+      WHERE status = 'active'${excludeSql}${where.sql}
       ORDER BY last_played ASC, RANDOM()
       LIMIT @limit
-    `;
-
-		const queryParams: Record<string, unknown> = {
-			yearFrom: normalized.yearFrom,
-			yearTo: normalized.yearTo,
-			limit,
-		};
-
-		excludeList.forEach((val, idx) => {
-			queryParams[`ex_${idx}`] = val;
-		});
-
-		for (let i = 0; i < normalized.genreQuery.groups.length; i++) {
-			const grp = normalized.genreQuery.groups[i]!;
-			for (let j = 0; j < grp.genres.length; j++) {
-				queryParams[`g_${i}_${j}`] = grp.genres[j];
-			}
-		}
-
-		return db.prepare<ReleaseItem>(sql).all(queryParams);
+    `).all(sqlParams);
 	},
 
 	getTorrentById: db.prepare<ReleaseItem>(`SELECT * FROM torrents WHERE id = ?`),
@@ -548,34 +439,107 @@ export const statements = {
 
 	countMatching: {
 		get: (params: FilterInput = {}): { count: number } => {
-			const normalized = normalizeFilterParams(params);
-			const stmt = getCountMatchingStmt(normalized.genreQuery);
-			const queryParams: Record<string, unknown> = {
-				yearFrom: normalized.yearFrom,
-				yearTo: normalized.yearTo,
-			};
-
-			for (let i = 0; i < normalized.genreQuery.groups.length; i++) {
-				const grp = normalized.genreQuery.groups[i]!;
-				for (let j = 0; j < grp.genres.length; j++) {
-					queryParams[`g_${i}_${j}`] = grp.genres[j];
-				}
-			}
-			return stmt.get(queryParams) ?? { count: 0 };
+			const where = buildStationWhere(stationFromInput(params), params.userId ?? 1);
+			const sql = `SELECT COUNT(*) AS count FROM torrents WHERE status = 'active'${where.sql}`;
+			return cachedStatement<{ count: number }>(sql).get(where.params) ?? { count: 0 };
 		},
 	},
 
-	getDistinctGenres(): string[] {
-		const rows = rawGenresStmt.all();
-		const set = new Set<string>();
-		for (const r of rows) {
-			if (!r.genre) continue;
-			const list = normalizeGenreList(r.genre);
-			for (const g of list) set.add(g);
-		}
-		return Array.from(set).sort((a, b) =>
-			a.localeCompare(b, undefined, { sensitivity: "base" }),
+	/** How big a station's pool is, a random sample of it and its leading genres. */
+	previewMatching(params: FilterInput & { sampleSize?: number } = {}): FilterPreview {
+		const station = stationFromInput(params);
+		const where = buildStationWhere(station, params.userId ?? 1);
+		const rows = cachedStatement<{ genre: string | null; n: number }>(
+			`SELECT genre, COUNT(*) AS n FROM torrents WHERE status = 'active'${where.sql} GROUP BY genre`,
+		).all(where.params);
+		const count = rows.reduce((sum, row) => sum + row.n, 0);
+		const named = new Set([...station.groups.flatMap((g) => g.genres), ...station.excludeGenres].map((g) => g.toLowerCase()));
+		// Genres every match already carries would not narrow anything.
+		const topGenres: GenreCount[] = Array.from(tallyGenres(rows))
+			.filter(([genre, n]) => !named.has(genre.toLowerCase()) && n < count)
+			.sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+			.slice(0, 12)
+			.map(([genre, n]) => ({ genre, count: n }));
+		const rawSize = Number(params.sampleSize ?? 8);
+		const sampleSize = Number.isInteger(rawSize) ? Math.max(1, Math.min(24, rawSize)) : 8;
+		const sample =
+			count === 0
+				? []
+				: cachedStatement<ReleaseItem>(`
+      SELECT id, title, magnet, genre, year, year_start, year_end, last_played
+      FROM torrents
+      WHERE status = 'active'${where.sql}
+      ORDER BY RANDOM()
+      LIMIT @sampleSize
+    `).all({ ...where.params, sampleSize });
+		return { count, sample, topGenres };
+	},
+
+	/** Every genre with the number of active releases carrying it, by name. */
+	getGenreCounts(): GenreCount[] {
+		return Array.from(tallyGenres(genreCountsStmt.all()), ([genre, count]) => ({ genre, count })).sort((a, b) =>
+			a.genre.localeCompare(b.genre, undefined, { sensitivity: "base" }),
 		);
+	},
+
+	getDistinctGenres(): string[] {
+		return statements.getGenreCounts().map((g) => g.genre);
+	},
+
+	listStationPresets(userId: number): StationPreset[] {
+		return db
+			.prepare<PresetRow>("SELECT * FROM station_presets WHERE user_id = ? ORDER BY name COLLATE NOCASE, id")
+			.all(userId)
+			.map(toPreset);
+	},
+
+	getStationPreset(userId: number, id: number): StationPreset | null {
+		const row = db.prepare<PresetRow>("SELECT * FROM station_presets WHERE user_id = ? AND id = ?").get(userId, id);
+		return row ? toPreset(row) : null;
+	},
+
+	createStationPreset(userId: number, rawName: unknown, filter: unknown): StationPreset {
+		const name = cleanPresetName(rawName);
+		if (!name) throw new CatalogInputError("Give the preset a name");
+		const existing = statements.listStationPresets(userId);
+		if (existing.length >= STATION_LIMITS.presets) {
+			throw new CatalogInputError(`You can keep up to ${STATION_LIMITS.presets} presets`);
+		}
+		if (existing.some((p) => sameName(p.name, name))) throw new CatalogInputError("A preset with this name already exists", 409);
+		const now = Date.now();
+		const result = db
+			.prepare("INSERT INTO station_presets (user_id, name, filter_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?)")
+			.run(userId, name, JSON.stringify(normalizeStationFilter(filter)), now, now);
+		const created = statements.getStationPreset(userId, Number(result.lastInsertRowid));
+		if (!created) throw new CatalogInputError("The preset could not be saved", 500);
+		return created;
+	},
+
+	updateStationPreset(userId: number, id: number, patch: { name?: unknown; filter?: unknown }): StationPreset | null {
+		const current = statements.getStationPreset(userId, id);
+		if (!current) return null;
+		let name = current.name;
+		if (patch.name !== undefined) {
+			const renamed = cleanPresetName(patch.name);
+			if (!renamed) throw new CatalogInputError("Give the preset a name");
+			if (statements.listStationPresets(userId).some((p) => p.id !== id && sameName(p.name, renamed))) {
+				throw new CatalogInputError("A preset with this name already exists", 409);
+			}
+			name = renamed;
+		}
+		const filter = patch.filter !== undefined ? normalizeStationFilter(patch.filter) : current.filter;
+		db.prepare("UPDATE station_presets SET name = ?, filter_json = ?, updated_at = ? WHERE user_id = ? AND id = ?").run(
+			name,
+			JSON.stringify(filter),
+			Date.now(),
+			userId,
+			id,
+		);
+		return statements.getStationPreset(userId, id);
+	},
+
+	deleteStationPreset(userId: number, id: number): boolean {
+		return db.prepare("DELETE FROM station_presets WHERE user_id = ? AND id = ?").run(userId, id).changes > 0;
 	},
 
 	getDistinctYears(): number[] {
@@ -744,6 +708,7 @@ export const statements = {
 		);
 		db.prepare("DELETE FROM favorites WHERE user_id = ?").run(fromUserId);
 		db.prepare("UPDATE play_history SET user_id = ? WHERE user_id = ?").run(toUserId, fromUserId);
+		db.prepare("UPDATE station_presets SET user_id = ? WHERE user_id = ?").run(toUserId, fromUserId);
 
 		const existingSettings = db
 			.prepare("SELECT 1 FROM user_settings WHERE user_id = ?")
@@ -852,8 +817,8 @@ export const statements = {
 			playback_position: 0,
 			playback_duration: 0,
 			playback_state: "paused",
-			shuffle: 1,
-			shuffle_mode: "radio",
+			shuffle: 0,
+			shuffle_mode: "sequential",
 			loop_mode: "off",
 			active_device_id: null,
 			last_torrent_id: null,
@@ -917,7 +882,7 @@ export const statements = {
 					? updates.shuffle
 						? "radio"
 						: "sequential"
-					: current.shuffle_mode || "radio";
+					: current.shuffle_mode || "sequential";
 		const shuffle = shuffle_mode === "sequential" ? 0 : 1;
 		const loop_mode: LoopMode =
 			updates.loop_mode !== undefined ? updates.loop_mode : current.loop_mode || "off";
