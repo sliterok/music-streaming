@@ -161,7 +161,9 @@ afterAll(async () => {
 });
 
 interface Slave {
+	pc: PeerConnection;
 	control: DataChannel;
+	data: DataChannel;
 	controlMessages: MasterToSlaveMessage[];
 	dataMessages: MasterToSlaveMessage[];
 	frames: Map<number, Buffer[]>;
@@ -204,7 +206,9 @@ async function connectSlave(): Promise<Slave> {
 	const control = pc.createDataChannel(RTC_CONTROL_LABEL);
 	const data = pc.createDataChannel(RTC_DATA_LABEL);
 	const slave: Slave = {
+		pc,
 		control,
+		data,
 		controlMessages: [],
 		dataMessages: [],
 		frames: new Map(),
@@ -218,7 +222,15 @@ async function connectSlave(): Promise<Slave> {
 		bytes: (rid) => Buffer.concat(slave.frames.get(rid) ?? []),
 		close() {
 			ws.close();
-			pc.close();
+			try {
+				control.close();
+			} catch {}
+			try {
+				data.close();
+			} catch {}
+			try {
+				pc.close();
+			} catch {}
 		},
 	};
 	control.onMessage((msg) => {

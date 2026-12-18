@@ -1,8 +1,6 @@
 import type { Readable } from "node:stream";
 import {
 	PeerConnection,
-	cleanup as cleanupNativeWebRtc,
-	initLogger,
 	type DataChannel,
 	type IceServer,
 } from "node-datachannel";
@@ -233,12 +231,6 @@ export class MasterRelay {
 	}
 
 	private static probeNativeWebRtc(): boolean {
-		try {
-			// The binding rejects an omitted callback under Bun ("Function expected").
-			initLogger("Error", (_level, message) => console.warn("[libdatachannel]", message));
-		} catch (err) {
-			console.warn("[Master Relay] libdatachannel logging unavailable:", (err as Error).message);
-		}
 		try {
 			const probe = new PeerConnection("probe", { iceServers: [] });
 			probe.close();
@@ -929,10 +921,8 @@ export class MasterRelay {
 		clearInterval(this.statsTimer);
 		this.disconnectSignaling();
 		this.closeAllPeers();
-		if (this.available) {
-			try {
-				cleanupNativeWebRtc();
-			} catch {}
-		}
+		// Do not call node-datachannel's global cleanup(): in 0.32.3 ~DataChannelWrapper()
+		// leaves freed pointers in DataChannelWrapper::instances, causing a UAF segfault
+		// when cleanup() runs CloseAll()/CleanupAll() after any channel was GC'd.
 	}
 }
