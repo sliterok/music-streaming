@@ -26,6 +26,7 @@ import type {
 	UserProfile,
 } from "../../shared/types.ts";
 import type { PwaInstallState } from "../lib/pwa.ts";
+import { normalizeTrackPath } from "../lib/tracks.ts";
 import type { RemoteLinkSnapshot } from "../bridge/slave-bridge.ts";
 import { Store } from "./store.ts";
 
@@ -236,11 +237,43 @@ export function isGitHubUser(user: UserProfile | null): boolean {
 	return Boolean(user && user.oauth_provider === "github");
 }
 
-export function isTrackFavorite(favorites: FavoriteItem[], title: string | null | undefined, filename: string | null | undefined) {
-	if (!filename) return false;
-	return favorites.some(
-		(f) => f.type === "track" && f.filename === filename && (!title || f.title === title || f.release_title === title),
-	);
+export function findMatchingTrackFavorite(
+	favorites: FavoriteItem[],
+	title: string | null | undefined,
+	filename: string | null | undefined,
+	filePath?: string | null,
+): FavoriteItem | undefined {
+	const normPath = normalizeTrackPath(filePath);
+	const normName = normalizeTrackPath(filename);
+	if (!normPath && !normName) return undefined;
+
+	const sameReleaseTitle = (f: FavoriteItem) => !title || f.title === title || f.release_title === title;
+	const candidates = favorites.filter((f) => f.type === "track" && Boolean(f.filename) && sameReleaseTitle(f));
+	if (normPath) {
+		const exact = candidates.find((f) => normalizeTrackPath(f.filename) === normPath);
+		if (exact) return exact;
+		const suffix = candidates.find((f) => {
+			const favPath = normalizeTrackPath(f.filename);
+			return favPath.includes("/") && normPath.endsWith(`/${favPath}`);
+		});
+		if (suffix) return suffix;
+	}
+	if (!normName) return undefined;
+	return candidates.find((f) => {
+		const favPath = normalizeTrackPath(f.filename);
+		// Legacy basename-only favorites match any variant of that basename; path-qualified favorites must match their own folder.
+		if (favPath.includes("/")) return favPath === normName || (normPath ? favPath === normPath : false);
+		return f.filename === filename || favPath === normName;
+	});
+}
+
+export function isTrackFavorite(
+	favorites: FavoriteItem[],
+	title: string | null | undefined,
+	filename: string | null | undefined,
+	filePath?: string | null,
+) {
+	return Boolean(findMatchingTrackFavorite(favorites, title, filename, filePath));
 }
 
 export function isReleaseFavorite(favorites: FavoriteItem[], torrentId: number | null | undefined) {

@@ -261,7 +261,7 @@ export function MiniDock({ visible }: { visible: boolean }) {
 		coverUrl: st.coverUrl,
 		isPlaying: st.isPlaying,
 		volume: st.volume,
-		trackFav: isTrackFavorite(st.favorites, st.status?.title, st.status?.filename),
+		trackFav: isTrackFavorite(st.favorites, st.status?.title, st.status?.filename, st.status?.filePath),
 	}));
 	const status = s.status;
 	const songTitle = status?.trackTitle || status?.filename || "Connecting...";

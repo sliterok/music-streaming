@@ -6,10 +6,12 @@ import {
 	cleanFilenameDate,
 	enhanceMagnet,
 	isPlayableAudio,
+	normalizeFilePath,
 	parseTrackFilename,
 	pickTrackFromCandidates,
 	scoreCoverFile,
 	sortFileEntries,
+	trackFileKey,
 } from "../src/engine/track-utils.ts";
 
 describe("release titles", () => {
@@ -104,5 +106,83 @@ describe("track utilities", () => {
 
 	test("a preferred file always wins", () => {
 		expect(pickTrackFromCandidates([...files], { preferredFilename: "03 c.mp3", shuffleMode: "radio" })?.name).toBe("03 c.mp3");
+	});
+
+	test("multi-folder collections with identical track filenames advance, shuffle, and pick by full path", () => {
+		const collection = [
+			"Collection/[1994] Mind Of A Lunatic (Vinyl)/01 Mind Of A Lunatic.mp3",
+			"Collection/[1994] Mind Of A Lunatic (Vinyl)/02 We're Coming Down.mp3",
+			"Collection/[1994] Mind Of A Lunatic (Vinyl)/03 1-2-3-4 !!!.mp3",
+			"Collection/[1994] Mind Of A Lunatic (WEB 2014)/01 Mind Of A Lunatic.mp3",
+			"Collection/[1994] Mind Of A Lunatic (WEB 2014)/02 We're Coming Down.mp3",
+			"Collection/[1994] Mind Of A Lunatic (WEB 2014)/03 1-2-3-4 !!!.mp3",
+		].map((p, i) => ({ name: p.split("/").pop() ?? p, path: p, length: 5_000_000 + i * 1_000_000 }));
+
+		// Sequential walk visits all 6 files without looping back to folder 1 on duplicate basenames.
+		const walked: string[] = [];
+		let cur = pickTrackFromCandidates([...collection], { shuffleMode: "sequential" });
+		while (cur && walked.length < 10) {
+			walked.push(trackFileKey(cur));
+			cur = pickTrackFromCandidates([...collection], {
+				shuffleMode: "sequential",
+				currentFilename: trackFileKey(cur),
+			});
+		}
+		expect(walked).toEqual(collection.map((f) => f.path));
+
+		// Release loop wraps from WEB 2014 track 3 back to Vinyl track 1.
+		expect(
+			pickTrackFromCandidates([...collection], {
+				shuffleMode: "sequential",
+				loopMode: "release",
+				currentFilename: collection[5]?.path,
+			})?.path,
+		).toBe(collection[0]?.path);
+
+		// Preferred file selects the exact variant using POSIX, Windows, or relative paths.
+		expect(
+			pickTrackFromCandidates([...collection], {
+				preferredFilename: "Collection\\[1994] Mind Of A Lunatic (WEB 2014)\\01 Mind Of A Lunatic.mp3",
+			})?.path,
+		).toBe(collection[3]?.path);
+		expect(
+			pickTrackFromCandidates([...collection], {
+				preferredFilename: "[1994] Mind Of A Lunatic (WEB 2014)/02 We're Coming Down.mp3",
+			})?.path,
+		).toBe(collection[4]?.path);
+
+		// Release shuffle visits all 6 variants across both folders when tracking path keys.
+		const played = new Set<string>();
+		const shuffled: string[] = [];
+		for (let i = 0; i < 6; i++) {
+			const picked = pickTrackFromCandidates([...collection], {
+				shuffleMode: "release_shuffle",
+				avoidFiles: played,
+				random: () => 0,
+			});
+			expect(picked).not.toBeNull();
+			if (!picked) break;
+			const key = trackFileKey(picked);
+			played.add(key);
+			shuffled.push(key);
+		}
+		expect(shuffled).toEqual(collection.map((f) => f.path));
+		expect(
+			pickTrackFromCandidates([...collection], { shuffleMode: "release_shuffle", avoidFiles: played }),
+		).toBeNull();
+
+		// A root-level file sharing a basename with a nested file does not hide the nested file.
+		const rootAndNested = [
+			{ name: "01.mp3", path: "01.mp3", length: 1000 },
+			{ name: "01.mp3", path: "Bonus/01.mp3", length: 2000 },
+		];
+		expect(
+			pickTrackFromCandidates([...rootAndNested], {
+				shuffleMode: "release_shuffle",
+				avoidFiles: new Set(["01.mp3"]),
+				random: () => 0,
+			})?.path,
+		).toBe("Bonus/01.mp3");
+		expect(normalizeFilePath(".\\A\\\\B\\01.mp3")).toBe("A/B/01.mp3");
 	});
 });

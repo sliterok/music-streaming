@@ -189,4 +189,81 @@ describe("local engine", () => {
 		});
 		await new Promise<void>((resolve) => probe.destroy(() => resolve()));
 	});
+
+	test("multi-folder collections with duplicate track names play sequentially, shuffle, and pick exact variants", async () => {
+		const folderSpecs = [
+			{ dir: "[1994] Mind Of A Lunatic (Vinyl)", sizes: [40 * 1024, 42 * 1024, 44 * 1024] },
+			{ dir: "[1994] Mind Of A Lunatic (WEB 2014)", sizes: [52 * 1024, 54 * 1024, 56 * 1024] },
+		];
+		const names = ["01 Mind Of A Lunatic.mp3", "02 We're Coming Down.mp3", "03 1-2-3-4 !!!.mp3"];
+		const seedFiles: Array<Buffer & { name: string; fullPath: string }> = [];
+		let seedIdx = 200;
+		for (const folder of folderSpecs) {
+			for (const [i, name] of names.entries()) {
+				const size = folder.sizes[i] ?? 40 * 1024;
+				seedFiles.push(Object.assign(bytes(size, seedIdx++), { name, fullPath: `${folder.dir}/${name}` }));
+			}
+		}
+
+		const collectionName = "Artist - Mind Of A Lunatic Collection";
+		const magnet = await new Promise<string>((resolve) =>
+			client.seed(seedFiles, { name: collectionName, announce: [], store: MemoryChunkStore }, (torrent: Torrent) =>
+				resolve(torrent.magnetURI),
+			),
+		);
+		const collectionRelease: ReleaseRef = {
+			id: 99,
+			title: collectionName,
+			magnet,
+			genre: "Hardcore",
+			year: 1994,
+			year_start: 1994,
+			year_end: 2014,
+		};
+
+		engine.setPlaybackModes({ shuffleMode: "sequential", loopMode: "off" });
+		const first = await engine.playReleaseTrack({ release: collectionRelease });
+		const expectedPaths = [
+			`${collectionName}/[1994] Mind Of A Lunatic (Vinyl)/01 Mind Of A Lunatic.mp3`,
+			`${collectionName}/[1994] Mind Of A Lunatic (Vinyl)/02 We're Coming Down.mp3`,
+			`${collectionName}/[1994] Mind Of A Lunatic (Vinyl)/03 1-2-3-4 !!!.mp3`,
+			`${collectionName}/[1994] Mind Of A Lunatic (WEB 2014)/01 Mind Of A Lunatic.mp3`,
+			`${collectionName}/[1994] Mind Of A Lunatic (WEB 2014)/02 We're Coming Down.mp3`,
+			`${collectionName}/[1994] Mind Of A Lunatic (WEB 2014)/03 1-2-3-4 !!!.mp3`,
+		];
+
+		// Walk every track sequentially across both folders without looping back to Vinyl.
+		const visited: string[] = [first.filePath ?? ""];
+		for (let i = 1; i < expectedPaths.length; i++) {
+			await until(() => status().nextTrackReady);
+			expect(status().next?.filePath).toBe(expectedPaths[i]);
+			const next = await engine.skip();
+			visited.push(next.filePath ?? "");
+			// Only the active variant is flagged isPlaying in getCurrentFiles().
+			const playingEntries = engine.getCurrentFiles().files.filter((f) => f.isPlaying);
+			expect(playingEntries).toHaveLength(1);
+			expect(playingEntries[0]?.path.replace(/\\/g, "/")).toBe(expectedPaths[i]);
+		}
+		expect(visited).toEqual(expectedPaths);
+
+		// Explicitly picking folder 2's duplicate-named track selects folder 2's file (52 KiB, not Vinyl's 40 KiB).
+		const pickedWeb1 = await engine.playReleaseTrack({
+			release: collectionRelease,
+			filename: expectedPaths[3],
+		});
+		expect(pickedWeb1.filePath).toBe(expectedPaths[3]);
+		expect(engine.getTrackInfo(pickedWeb1.slotId).size).toBe(52 * 1024);
+
+		// Release shuffle visits all 6 variants across both folders without colliding on basenames.
+		engine.setPlaybackModes({ shuffleMode: "release_shuffle", loopMode: "off" });
+		const seenShuffle = new Set<string>([pickedWeb1.filePath ?? ""]);
+		for (let i = 1; i < expectedPaths.length; i++) {
+			await until(() => status().nextTrackReady);
+			const next = await engine.skip();
+			expect(next.dbId).toBe(collectionRelease.id);
+			seenShuffle.add(next.filePath ?? "");
+		}
+		expect(seenShuffle.size).toBe(expectedPaths.length);
+		engine.setPlaybackModes({ shuffleMode: "sequential", loopMode: "off" });
+	});
 });

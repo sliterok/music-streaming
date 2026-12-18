@@ -15,8 +15,8 @@ const BAR_PITCH = 3.5;
  */
 export function Waveform() {
 	const v = useApp((s) => ({
-		seed: s.status?.filename || s.status?.title || "",
-		slotKey: s.status?.slotId ?? s.status?.filename ?? "",
+		seed: s.status?.filePath || s.status?.filename || s.status?.title || "",
+		slotKey: s.status?.slotId ?? s.status?.filePath ?? s.status?.filename ?? "",
 		duration: s.duration,
 		demo: s.mode === "demo",
 	}));

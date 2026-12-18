@@ -30,10 +30,12 @@ import {
 	enhanceMagnet,
 	isPlayableAudio,
 	normalizeDir,
+	normalizeFilePath,
 	parseTrackFilename,
 	pickTrackFromCandidates,
 	scoreCoverFile,
 	sortFileEntries,
+	trackFileKey,
 	type PickOptions,
 } from "./track-utils.ts";
 
@@ -78,6 +80,7 @@ export interface EngineSlot {
 	torrent: Torrent;
 	file: TorrentFile;
 	filename: string;
+	filePath: string;
 	coverPromise?: Promise<CoverArt | null>;
 }
 
@@ -177,6 +180,7 @@ export class LocalP2PEngine {
 
 	private candidateQueue: ReleaseRef[] = [];
 	private readonly releaseFilesPlayed = new Set<string>();
+	private releaseFilesPlayedKey: string | null = null;
 	/** Shuffle off: releases play track by track, in order. */
 	shuffleMode: ShuffleMode = "sequential";
 	loopMode: LoopMode = "off";
@@ -297,6 +301,11 @@ export class LocalP2PEngine {
 
 		// The prefetched track was picked under the old rules (a shuffle change, or
 		// release-loop deciding what follows the last track).
+		if (shuffleChanged && this.shuffleMode === "release_shuffle") {
+			this.releaseFilesPlayed.clear();
+			this.releaseFilesPlayedKey = this.currentSlot ? this.releaseKey(this.currentSlot.release) : null;
+			if (this.currentSlot?.filePath) this.releaseFilesPlayed.add(this.currentSlot.filePath);
+		}
 		if (shuffleChanged || (releaseLoopToggled && this.shuffleMode !== "radio")) {
 			this.invalidateNext();
 			this.prefetchNext();
@@ -409,7 +418,12 @@ export class LocalP2PEngine {
 	private makeCurrent(slot: EngineSlot) {
 		this.currentSlot = slot;
 		this.lastError = null;
-		if (slot.filename) this.releaseFilesPlayed.add(slot.filename);
+		const key = this.releaseKey(slot.release);
+		if (this.releaseFilesPlayedKey !== key) {
+			this.releaseFilesPlayed.clear();
+			this.releaseFilesPlayedKey = key;
+		}
+		if (slot.filePath) this.releaseFilesPlayed.add(slot.filePath);
 		this.selectFile(slot.torrent, slot.file, "full");
 		this.refreshUploadPolicies();
 	}
@@ -431,7 +445,7 @@ export class LocalP2PEngine {
 				}
 				this.nextSlot = slot;
 				this.refreshUploadPolicies();
-				console.log(`[Local Prefetch Ready] ${slot.title} -> ${slot.filename}`);
+				console.log(`[Local Prefetch Ready] ${slot.title} -> ${slot.filePath}`);
 			})
 			.catch((err: Error) => {
 				console.warn("[Local Prefetch Skipped]", err.message);
@@ -481,6 +495,7 @@ export class LocalP2PEngine {
 			this.currentSlot = null;
 		}
 		this.releaseFilesPlayed.clear();
+		this.releaseFilesPlayedKey = null;
 		await this.ensureCurrentSlot();
 		return this.getStatus();
 	}
@@ -503,6 +518,7 @@ export class LocalP2PEngine {
 			this.retireSlot(oldSlot);
 			this.currentSlot = null;
 			this.releaseFilesPlayed.clear();
+			this.releaseFilesPlayedKey = null;
 		}
 
 		const newSlot = await this.loadTorrentTrack(cleanRelease, { preferredFilename: filename }, "full");
@@ -527,11 +543,11 @@ export class LocalP2PEngine {
 		const shuffleMode = this.shuffleMode;
 		const current = this.currentSlot;
 
-		if (shuffleMode === "sequential" && current?.release && current.filename) {
+		if (shuffleMode === "sequential" && current?.release && (current.filePath || current.filename)) {
 			try {
 				const slot = await this.loadTorrentTrack(
 					current.release,
-					{ currentFilename: current.filename, shuffleMode: "sequential", loopMode: this.loopMode },
+					{ currentFilename: current.filePath || current.filename, shuffleMode: "sequential", loopMode: this.loopMode },
 					scope,
 				);
 				if (slot) return slot;
@@ -552,14 +568,9 @@ export class LocalP2PEngine {
 					},
 					scope,
 				);
-				if (slot) {
-					this.releaseFilesPlayed.add(slot.filename);
-					return slot;
-				}
-				this.releaseFilesPlayed.clear();
+				if (slot) return slot;
 			} catch (err) {
 				console.warn("[Local Release Shuffle Failed]", (err as Error).message);
-				this.releaseFilesPlayed.clear();
 			}
 		}
 
@@ -567,12 +578,7 @@ export class LocalP2PEngine {
 		if (!candidate) throw new Error("Waiting for candidate releases from catalog");
 
 		try {
-			const slot = await this.loadTorrentTrack(candidate, { shuffleMode, loopMode: this.loopMode }, scope);
-			if (slot && shuffleMode === "release_shuffle") {
-				this.releaseFilesPlayed.clear();
-				this.releaseFilesPlayed.add(slot.filename);
-			}
-			return slot;
+			return await this.loadTorrentTrack(candidate, { shuffleMode, loopMode: this.loopMode }, scope);
 		} catch (err) {
 			console.warn(`[Local Dead/Skipped] "${candidate.title}" (${(err as Error).message})`);
 			if (candidate.id) this.deadReleaseIds.add(candidate.id);
@@ -626,6 +632,7 @@ export class LocalP2PEngine {
 			torrent,
 			file,
 			filename: file.name,
+			filePath: trackFileKey(file),
 		};
 		this.allSlots.set(slot.id, slot);
 		this.extractCover(slot).catch(() => {});
@@ -816,7 +823,7 @@ export class LocalP2PEngine {
 		const torrent = slot.torrent;
 		if (torrent.destroyed) return;
 		const played = this.playedFiles.get(torrent.infoHash) ?? new Set<string>();
-		played.add(slot.filename);
+		played.add(slot.filePath);
 		this.playedFiles.set(torrent.infoHash, played);
 
 		if (this.isTorrentInUse(torrent)) return;
@@ -991,13 +998,14 @@ export class LocalP2PEngine {
 		return options.strict ? null : this.currentSlot;
 	}
 
-	private listAudio(torrent: Torrent, playingName?: string): AudioFileEntry[] {
+	private listAudio(torrent: Torrent, playingPath?: string): AudioFileEntry[] {
+		const normalizedPlaying = playingPath ? normalizeFilePath(playingPath) : undefined;
 		return sortFileEntries(
 			torrent.files.filter(isPlayableAudio).map((f) => ({
 				name: f.name,
 				path: f.path,
 				length: f.length,
-				...(playingName !== undefined ? { isPlaying: f.name === playingName } : {}),
+				...(normalizedPlaying !== undefined ? { isPlaying: trackFileKey(f) === normalizedPlaying } : {}),
 			})),
 		);
 	}
@@ -1009,7 +1017,7 @@ export class LocalP2PEngine {
 			id: slot.dbId,
 			title: slot.title,
 			magnet: slot.rawMagnet,
-			files: slot.torrent.files ? this.listAudio(slot.torrent, slot.filename) : [],
+			files: slot.torrent.files ? this.listAudio(slot.torrent, slot.filePath) : [],
 		};
 	}
 
@@ -1220,6 +1228,7 @@ export class LocalP2PEngine {
 			trackTitle: slot.trackTitle || slot.filename,
 			trackArtist: slot.trackArtist || "",
 			filename: slot.filename,
+			filePath: slot.filePath,
 			trackDir: normalizeDir(trackPath),
 			magnet: slot.rawMagnet,
 			genre: slot.genre,
@@ -1246,6 +1255,7 @@ export class LocalP2PEngine {
 			trackTitle: slot?.trackTitle || slot?.filename || (isInitializing ? "Connecting to radio stream..." : "Idle"),
 			trackArtist: slot?.trackArtist || "—",
 			filename: slot?.filename ?? "",
+			filePath: slot?.filePath ?? "",
 			magnet: slot?.rawMagnet ?? null,
 			genre: slot?.genre ?? null,
 			year: slot?.year ?? null,

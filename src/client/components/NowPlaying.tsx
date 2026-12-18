@@ -4,7 +4,7 @@ import { describeStation, emptyStationFilter, stationFilterKey } from "../../sha
 import type { AudioFileEntry } from "../../shared/types.ts";
 import { app } from "../app-controller.ts";
 import { formatSpeed, formatYearRange } from "../lib/format.ts";
-import { fileMatchesName, groupReleaseFiles, type FileGroup } from "../lib/tracks.ts";
+import { fileMatchesStatus, groupReleaseFiles, type FileGroup } from "../lib/tracks.ts";
 import {
 	activeStation,
 	describeActiveFilter,
@@ -231,7 +231,7 @@ function TrackIdentity() {
 		label: selectPlayLabel(st),
 		title: st.status?.trackTitle || st.status?.filename || "Connecting to radio stream...",
 		artist: st.status?.trackArtist || (st.status?.filename ? "—" : "..."),
-		fav: isTrackFavorite(st.favorites, st.status?.title, st.status?.filename),
+		fav: isTrackFavorite(st.favorites, st.status?.title, st.status?.filename, st.status?.filePath),
 	}));
 	return (
 		<div class="track-identity">
@@ -446,7 +446,7 @@ function TrackRow({
 		<div
 			class={`track-row${playing ? " playing" : ""}`}
 			onClick={() => {
-				if (releaseId) void app.playSpecificTrack(releaseId, file.name);
+				if (releaseId) void app.playSpecificTrack(releaseId, file.path || file.name);
 			}}
 		>
 			<span class="track-row-num">{index + 1}</span>
@@ -560,6 +560,7 @@ function DrawerTracks() {
 	const s = useApp((st) => ({
 		drawer: st.drawer,
 		filename: st.status?.filename ?? null,
+		filePath: st.status?.filePath ?? null,
 		releaseTitle: st.status?.title ?? "",
 		favorites: st.favorites,
 		url: st.releaseDownloadUrl,
@@ -593,13 +594,13 @@ function DrawerTracks() {
 			index={index}
 			releaseId={drawer.torrentId}
 			releaseTitle={s.releaseTitle || title}
-			playing={file.name === s.filename}
-			favorite={isTrackFavorite(s.favorites, title, file.name)}
+			playing={fileMatchesStatus(file, s)}
+			favorite={isTrackFavorite(s.favorites, title, file.name, file.path)}
 		/>
 	);
 
 	if (groups.length <= 1) return <>{drawer.files.map(row)}</>;
-	const activeIndex = groups.findIndex((g) => g.items.some((f) => fileMatchesName(f, s.filename)));
+	const activeIndex = groups.findIndex((g) => g.items.some((f) => fileMatchesStatus(f, s)));
 	return <AlbumGroups key={drawer.torrentId ?? "none"} groups={groups} activeIndex={activeIndex} renderRow={row} autoScroll />;
 }
 

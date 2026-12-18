@@ -221,6 +221,7 @@ export interface SlotSummary {
 	trackTitle: string;
 	trackArtist: string;
 	filename: string;
+	filePath?: string;
 	trackDir: string;
 	magnet: string | null;
 	genre: string | null;
@@ -278,6 +279,7 @@ export interface EngineStatus {
 	trackTitle: string;
 	trackArtist: string;
 	filename: string;
+	filePath?: string;
 	magnet: string | null;
 	genre: string | null;
 	year: number | null;
@@ -315,6 +317,7 @@ export interface DemoStatus {
 	trackTitle: string;
 	trackArtist: string;
 	filename: string;
+	filePath?: string;
 	magnet: string | null;
 	genre: string | null;
 	year: number | null;

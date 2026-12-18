@@ -26,6 +26,18 @@ export function isPlayableAudio(file: NamedFile): boolean {
 	return AUDIO_EXTS.has(ext) && file.length > 0 && file.length <= MAX_FILE_BYTES;
 }
 
+export function normalizeFilePath(filePath: string | null | undefined): string {
+	if (!filePath || typeof filePath !== "string") return "";
+	return filePath
+		.replace(/\\/g, "/")
+		.replace(/\/+/g, "/")
+		.replace(/^(?:\.\/|\/)+/, "");
+}
+
+export function trackFileKey(file: Pick<NamedFile, "name" | "path">): string {
+	return normalizeFilePath(file.path || file.name);
+}
+
 export function normalizeDir(filePath: string): string {
 	return filePath ? path.dirname(filePath.replace(/\\/g, "/")).replace(/\\/g, "/") : "";
 }
@@ -150,8 +162,26 @@ export interface PickOptions {
 
 function sortNaturally<T extends NamedFile>(candidates: T[]): T[] {
 	return candidates.sort((a, b) =>
-		(a.path || a.name).localeCompare(b.path || b.name, undefined, { numeric: true, sensitivity: "base" }),
+		trackFileKey(a).localeCompare(trackFileKey(b), undefined, { numeric: true, sensitivity: "base" }),
 	);
+}
+
+export function findTrackIndex<T extends NamedFile>(candidates: T[], target: string | null | undefined): number {
+	if (!target || candidates.length === 0) return -1;
+	const norm = normalizeFilePath(target);
+	if (!norm) return -1;
+
+	const exact = candidates.findIndex((f) => trackFileKey(f) === norm);
+	if (exact >= 0) return exact;
+
+	if (norm.includes("/")) {
+		const suffix = `/${norm}`;
+		const bySuffix = candidates.findIndex((f) => trackFileKey(f).endsWith(suffix));
+		if (bySuffix >= 0) return bySuffix;
+		return -1;
+	}
+
+	return candidates.findIndex((f) => f.name === target || f.name === norm);
 }
 
 export function pickTrackFromCandidates<T extends NamedFile>(candidates: T[], options: PickOptions = {}): T | null {
@@ -161,8 +191,8 @@ export function pickTrackFromCandidates<T extends NamedFile>(candidates: T[], op
 	const pickRandom = (list: T[]): T | null => list[Math.floor(random() * list.length)] ?? null;
 
 	if (options.preferredFilename) {
-		const found = sorted.find((f) => f.name === options.preferredFilename || f.path === options.preferredFilename);
-		if (found) return found;
+		const foundIdx = findTrackIndex(sorted, options.preferredFilename);
+		if (foundIdx >= 0) return sorted[foundIdx] ?? null;
 	}
 
 	const shuffleMode = options.shuffleMode || "sequential";
@@ -174,10 +204,22 @@ export function pickTrackFromCandidates<T extends NamedFile>(candidates: T[], op
 
 	if (shuffleMode === "release_shuffle") {
 		const avoid = options.avoidFiles;
-		const unplayed =
-			avoid && avoid.size > 0
-				? sorted.filter((f) => !avoid.has(f.name) && !(f.path && avoid.has(f.path)))
-				: sorted;
+		let unplayed = sorted;
+		if (avoid && avoid.size > 0) {
+			const normalizedAvoid = new Set<string>();
+			for (const entry of avoid) {
+				const norm = normalizeFilePath(entry);
+				if (norm) normalizedAvoid.add(norm);
+			}
+			const allKeys = new Set(sorted.map((f) => trackFileKey(f)));
+			unplayed = sorted.filter((f) => {
+				const key = trackFileKey(f);
+				if (normalizedAvoid.has(key)) return false;
+				// Allow legacy bare-basename avoid sets only when that basename isn't itself a root file key.
+				if (key !== f.name && normalizedAvoid.has(f.name) && !allKeys.has(f.name)) return false;
+				return true;
+			});
+		}
 		if (unplayed.length > 0) return pickRandom(unplayed);
 		if (loopMode === "release") {
 			options.onResetPlayed?.();
@@ -187,9 +229,7 @@ export function pickTrackFromCandidates<T extends NamedFile>(candidates: T[], op
 	}
 
 	if (options.currentFilename) {
-		const currentIndex = sorted.findIndex(
-			(f) => f.name === options.currentFilename || f.path === options.currentFilename,
-		);
+		const currentIndex = findTrackIndex(sorted, options.currentFilename);
 		if (currentIndex >= 0) {
 			if (currentIndex + 1 < sorted.length) return sorted[currentIndex + 1] ?? null;
 			if (loopMode === "release") return sorted[0] ?? null;

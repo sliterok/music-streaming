@@ -63,7 +63,45 @@ export function groupReleaseFiles(files: AudioFileEntry[]): FileGroup[] {
 	return groups;
 }
 
+export function normalizeTrackPath(filePath: string | null | undefined): string {
+	if (!filePath) return "";
+	return filePath
+		.replace(/\\/g, "/")
+		.replace(/\/+/g, "/")
+		.replace(/^(?:\.\/|\/)+/, "");
+}
+
+/** Display basename for a stored track path or filename (e.g. history/favorites rows). */
+export function trackDisplayName(nameOrPath: string | null | undefined): string {
+	const norm = normalizeTrackPath(nameOrPath);
+	if (!norm) return "";
+	const slash = norm.lastIndexOf("/");
+	return slash >= 0 ? norm.slice(slash + 1) : norm;
+}
+
+/** Parent subfolder label for nested multi-folder collections (`root/album/track`), else empty. */
+export function trackFolderLabel(nameOrPath: string | null | undefined): string {
+	const norm = normalizeTrackPath(nameOrPath);
+	if (!norm) return "";
+	const parts = norm.split("/").filter(Boolean);
+	return parts.length >= 3 ? (parts[parts.length - 2] ?? "") : "";
+}
+
 export function fileMatchesName(file: AudioFileEntry, name: string | null | undefined): boolean {
 	if (!name) return false;
-	return file.name === name || Boolean(file.path && file.path.endsWith(name));
+	const normTarget = normalizeTrackPath(name);
+	if (!normTarget) return false;
+	const fileKey = normalizeTrackPath(file.path || file.name);
+	if (fileKey === normTarget) return true;
+	if (normTarget.includes("/")) return fileKey.endsWith(`/${normTarget}`);
+	return file.name === name || file.name === normTarget;
+}
+
+export function fileMatchesStatus(
+	file: AudioFileEntry,
+	target: { filePath?: string | null; filename?: string | null } | null | undefined,
+): boolean {
+	if (!target) return false;
+	if (target.filePath) return fileMatchesName(file, target.filePath);
+	return fileMatchesName(file, target.filename);
 }

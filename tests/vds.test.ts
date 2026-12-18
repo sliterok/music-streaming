@@ -333,10 +333,11 @@ describe("stations", () => {
 
 	test("playback state persists last_release for restore on startup", async () => {
 		const releaseId = ids["Zeta Artist - Night Shift"] as number;
+		const fullPath = "Zeta Artist - Night Shift/WEB 2014/02 - Night Shift.mp3";
 		const saved = await api("/api/user/playback", {
 			body: {
 				last_torrent_id: releaseId,
-				last_filename: "02 - Night Shift.mp3",
+				last_filename: fullPath,
 				position: 134.5,
 				duration: 330,
 				isPlaying: false,
@@ -348,10 +349,18 @@ describe("stations", () => {
 		expect(settings.status).toBe(200);
 		expect(settings.body).toMatchObject({
 			last_torrent_id: releaseId,
-			last_filename: "02 - Night Shift.mp3",
+			last_filename: fullPath,
 			playback_position: 134.5,
 			playback_duration: 330,
 			last_release: { id: releaseId, title: "Zeta Artist - Night Shift" },
+		});
+
+		// Demo status exposes basename for display while preserving full filePath for exact matching.
+		const demoStatus = await api<DemoStatus>("/api/status");
+		expect(demoStatus.body).toMatchObject({
+			filename: "02 - Night Shift.mp3",
+			filePath: fullPath,
+			trackTitle: "02 - Night Shift.mp3",
 		});
 
 		// Banned/dead releases are not offered for restore.

@@ -35,12 +35,14 @@ import { copyText } from "./lib/clipboard.ts";
 import { isMobileScreen, myDeviceId, myDeviceName } from "./lib/device.ts";
 import { computeHueFromString, formatYearRange } from "./lib/format.ts";
 import { initPwaInstall, registerPwaServiceWorker, triggerPwaInstall } from "./lib/pwa.ts";
+import { fileMatchesStatus, normalizeTrackPath } from "./lib/tracks.ts";
 import { canNarrow, decadesOf, toggleDecade } from "./lib/tuner.ts";
 import {
 	DEFAULT_RELEASE_URL,
 	TAB_IDS,
 	activeStation,
 	emptyTuner,
+	findMatchingTrackFavorite,
 	isGitHubUser,
 	store,
 	type AppMode,
@@ -135,6 +137,7 @@ function demoToEngineStatus(demo: DemoStatus): EngineStatus {
 		trackTitle: demo.trackTitle,
 		trackArtist: demo.trackArtist,
 		filename: demo.filename,
+		filePath: demo.filePath,
 		magnet: demo.magnet,
 		genre: demo.genre,
 		year: demo.year,
@@ -179,6 +182,7 @@ function promoteNext(status: EngineStatus): EngineStatus | null {
 		trackTitle: next.trackTitle,
 		trackArtist: next.trackArtist,
 		filename: next.filename,
+		filePath: next.filePath,
 		trackDir: next.trackDir,
 		magnet: next.magnet,
 		genre: next.genre,
@@ -817,7 +821,7 @@ export class AppController {
 			this.restoredSeek = null;
 			vds.reportPlayback({
 				last_torrent_id: status.dbId,
-				last_filename: status.filename,
+				last_filename: status.filePath || status.filename,
 				position: 0,
 				duration: 0,
 				isPlaying: this.wantPlaying,
@@ -851,7 +855,7 @@ export class AppController {
 		vds.addHistory({
 			torrent_id: meta.dbId,
 			title: meta.title,
-			filename: meta.filename,
+			filename: meta.filePath || meta.filename,
 			genre: meta.genre,
 			year_start: meta.year_start,
 			year_end: meta.year_end,
@@ -1328,12 +1332,12 @@ export class AppController {
 		if (!bridge) return;
 		const status = this.lastEngineStatus;
 		try {
-			if (store.get().shuffleMode === "sequential" && status?.dbId && status.filename) {
+			if (store.get().shuffleMode === "sequential" && status?.dbId && (status.filePath || status.filename)) {
 				const { files } = await bridge.getCurrentFiles();
-				const idx = files.findIndex((f) => f.name === status.filename);
+				const idx = files.findIndex((f) => fileMatchesStatus(f, status));
 				const prevFile = idx > 0 ? files[idx - 1] : undefined;
 				if (prevFile) {
-					await this.playSpecificTrack(status.dbId, prevFile.name);
+					await this.playSpecificTrack(status.dbId, prevFile.path || prevFile.name);
 					return;
 				}
 			}
@@ -1563,7 +1567,7 @@ export class AppController {
 					isPlaying: playing,
 					deviceId: myDeviceId,
 					...(loadedMatch && status?.dbId ? { last_torrent_id: status.dbId } : {}),
-					...(loadedMatch && status?.filename ? { last_filename: status.filename } : {}),
+					...(loadedMatch && status?.filename ? { last_filename: status.filePath || status.filename } : {}),
 				},
 				{ keepalive: extra.keepalive },
 			).catch(() => {});
@@ -1586,7 +1590,7 @@ export class AppController {
 				isPlaying: false,
 				deviceId: myDeviceId,
 				last_torrent_id: status.dbId,
-				last_filename: status.filename,
+				last_filename: status.filePath || status.filename,
 			},
 			{ keepalive: true },
 		).catch(() => {});
@@ -1979,8 +1983,14 @@ export class AppController {
 		meta?: { genre: string | null; year_start: number | null; year_end: number | null },
 	) {
 		store.set((s) => {
+			const normTarget = normalizeTrackPath(filename);
 			const others = s.favorites.filter(
-				(f) => !(f.type === "track" && f.filename === filename && (!title || f.title === title || f.release_title === title)),
+				(f) =>
+					!(
+						f.type === "track" &&
+						(f.filename === filename || (normTarget && normalizeTrackPath(f.filename) === normTarget)) &&
+						(!title || f.title === title || f.release_title === title)
+					),
 			);
 			if (!isFav) return { favorites: others };
 			const item: FavoriteItem = {
@@ -2023,17 +2033,19 @@ export class AppController {
 	async toggleFavoriteCurrentTrack() {
 		const status = store.get().status;
 		if (!status?.filename) return;
+		const existing = findMatchingTrackFavorite(store.get().favorites, status.title, status.filename, status.filePath);
+		const targetFile = existing?.filename || status.filePath || status.filename;
 		try {
 			const res = await vds.toggleTrackFavorite({
 				title: status.title,
-				filename: status.filename,
+				filename: targetFile,
 				genre: status.genre,
 				year_start: status.year_start,
 				year_end: status.year_end,
 				torrent_id: status.dbId,
 			});
 			const isFav = res.isFavorite === 1;
-			this.patchFavoriteTrack(status.title, status.filename, status.dbId, isFav, status);
+			this.patchFavoriteTrack(status.title, targetFile, status.dbId, isFav, status);
 			this.toast(isFav ? "Added song to Favorites" : "Removed song from Favorites", "success");
 			void this.loadFavorites();
 		} catch (err) {
@@ -2057,10 +2069,12 @@ export class AppController {
 	}
 
 	async toggleTrackFavorite(file: AudioFileEntry, releaseId: number | null, releaseTitle: string) {
+		const existing = findMatchingTrackFavorite(store.get().favorites, releaseTitle, file.name, file.path);
+		const targetFile = existing?.filename || normalizeTrackPath(file.path || file.name) || file.name;
 		try {
-			const res = await vds.toggleTrackFavorite({ title: releaseTitle, filename: file.name, torrent_id: releaseId });
+			const res = await vds.toggleTrackFavorite({ title: releaseTitle, filename: targetFile, torrent_id: releaseId });
 			const isFav = Boolean(res.isFavorite);
-			this.patchFavoriteTrack(releaseTitle, file.name, releaseId, isFav);
+			this.patchFavoriteTrack(releaseTitle, targetFile, releaseId, isFav);
 			this.toast(isFav ? "Added to Liked Songs" : "Removed from Liked Songs", "success");
 			void this.loadFavorites();
 		} catch {

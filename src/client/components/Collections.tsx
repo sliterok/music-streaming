@@ -2,7 +2,7 @@ import { useState } from "preact/hooks";
 import type { AudioFileEntry, FavoriteItem, HistoryItem, ReleaseCounts, ReleaseItem } from "../../shared/types.ts";
 import { app, type ReleaseFilesResult } from "../app-controller.ts";
 import { formatTimeAgo, formatYearRange } from "../lib/format.ts";
-import { fileMatchesName, groupReleaseFiles } from "../lib/tracks.ts";
+import { fileMatchesStatus, groupReleaseFiles, trackDisplayName, trackFolderLabel } from "../lib/tracks.ts";
 import type { LibraryState } from "../state/app-state.ts";
 import { ExternalLink, onScrollNearEnd, useApp, useCopiedFlash } from "./common.tsx";
 import {
@@ -63,6 +63,8 @@ function playAndShow(torrentId: number | null, filename: string | null) {
 // ==================== History ====================
 
 function HistoryRow({ item }: { item: HistoryItem }) {
+	const displayName = trackDisplayName(item.filename) || item.filename;
+	const folder = trackFolderLabel(item.filename);
 	return (
 		<div
 			class="media-row"
@@ -86,10 +88,11 @@ function HistoryRow({ item }: { item: HistoryItem }) {
 				</button>
 				<div class="media-info">
 					<div class="media-title" title={item.filename}>
-						{item.filename}
+						{displayName}
 					</div>
 					<div class="media-sub">
-						<strong>{item.title}</strong> · {item.genre || "Various"} · {formatYearRange(item.year_start, item.year_end)} ·{" "}
+						<strong>{item.title}</strong>
+						{folder ? <> · {folder}</> : null} · {item.genre || "Various"} · {formatYearRange(item.year_start, item.year_end)} ·{" "}
 						{formatTimeAgo(item.played_at)}
 					</div>
 				</div>
@@ -150,7 +153,8 @@ export function HistoryTab({ active }: { active: boolean }) {
 
 function FavoriteRow({ item }: { item: FavoriteItem }) {
 	const isTrack = item.type === "track";
-	const primary = isTrack ? item.filename || item.title : item.title;
+	const primary = isTrack ? trackDisplayName(item.filename) || item.filename || item.title : item.title;
+	const folder = isTrack ? trackFolderLabel(item.filename) : "";
 	const play = () => playAndShow(item.torrent_id, isTrack ? item.filename : null);
 	return (
 		<div
@@ -174,13 +178,14 @@ function FavoriteRow({ item }: { item: FavoriteItem }) {
 					</svg>
 				</button>
 				<div class="media-info">
-					<div class="media-title" title={primary}>
+					<div class="media-title" title={(isTrack ? item.filename : null) || primary}>
 						{primary}
 					</div>
 					<div class="media-sub">
 						{isTrack && (
 							<>
-								<strong>{item.title || item.release_title || "—"}</strong> ·{" "}
+								<strong>{item.title || item.release_title || "—"}</strong>
+								{folder ? <> · {folder}</> : null} ·{" "}
 							</>
 						)}
 						{item.genre || "Various"} · {formatYearRange(item.year_start, item.year_end)} · Liked {formatTimeAgo(item.created_at)}
@@ -264,6 +269,7 @@ function LibraryTracklist({ release, state }: { release: ReleaseItem; state: Tra
 	const s = useApp((st) => ({
 		currentDbId: st.status?.dbId ?? null,
 		currentFile: st.status?.filename ?? null,
+		currentFilePath: st.status?.filePath ?? null,
 		url: st.releaseDownloadUrl,
 	}));
 	if (state.kind === "loading") {
@@ -305,7 +311,7 @@ function LibraryTracklist({ release, state }: { release: ReleaseItem; state: Tra
 			key={file.path || file.name}
 			class="track-row"
 			onClick={() => {
-				void app.playSpecificTrack(release.id, file.name);
+				void app.playSpecificTrack(release.id, file.path || file.name);
 				app.switchTab("tabPlayer");
 			}}
 		>
@@ -321,7 +327,9 @@ function LibraryTracklist({ release, state }: { release: ReleaseItem; state: Tra
 	);
 	const groups = groupReleaseFiles(files);
 	const activeIndex =
-		s.currentDbId === release.id ? groups.findIndex((g) => g.items.some((f) => fileMatchesName(f, s.currentFile))) : -1;
+		s.currentDbId === release.id
+			? groups.findIndex((g) => g.items.some((f) => fileMatchesStatus(f, { filePath: s.currentFilePath, filename: s.currentFile })))
+			: -1;
 
 	return (
 		<>

@@ -601,7 +601,9 @@ app.get("/api/status", (req, res) => {
 			previewRelease = statements.pickRandomActiveBatch({ limit: 1, station: currentFilter.station, userId: req.userId })[0] || null;
 		}
 
-		const previewFilename = settings.last_filename || "";
+		const rawLast = settings.last_filename || "";
+		const previewPath = rawLast.replace(/\\/g, "/").replace(/\/+/g, "/").replace(/^(?:\.\/|\/)+/, "");
+		const previewFilename = previewPath ? path.posix.basename(previewPath) : "";
 		res.json({
 			demoMode: true,
 			masterOnline,
@@ -612,6 +614,7 @@ app.get("/api/status", (req, res) => {
 			trackTitle: previewFilename || previewRelease?.title || "Select a station or browse releases",
 			trackArtist: masterOnline ? "Connecting to your desktop…" : "Desktop App Required for P2P Playback",
 			filename: previewFilename,
+			filePath: previewPath,
 			magnet: previewRelease?.magnet ?? null,
 			genre: previewRelease?.genre ?? null,
 			year: previewRelease?.year ?? null,
@@ -624,7 +627,8 @@ app.get("/api/status", (req, res) => {
 			isReleaseFavorite: previewRelease?.id ? statements.isReleaseFavorite(previewRelease.id, req.userId) : false,
 			isTrackFavorite:
 				previewRelease?.title && previewFilename
-					? statements.isTrackFavorite(previewRelease.title, previewFilename, req.userId)
+					? statements.isTrackFavorite(previewRelease.title, previewPath, req.userId) ||
+						(previewPath !== previewFilename && statements.isTrackFavorite(previewRelease.title, previewFilename, req.userId))
 					: false,
 			currentFilter,
 			volume: settings.volume ?? 0.9,

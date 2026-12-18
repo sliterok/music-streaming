@@ -4,7 +4,14 @@ import path from "node:path";
 import { formatTrayStats, formatTrayTooltip } from "../src/bun/tray-format.ts";
 import { escapeWinMenuLabel, prepareWinTrayMenu } from "../src/bun/win-tray-menu.ts";
 import { formatBytes, formatRate, formatTime, formatYearRange } from "../src/client/lib/format.ts";
-import { extractFolderYear, fileMatchesName, groupReleaseFiles } from "../src/client/lib/tracks.ts";
+import {
+	extractFolderYear,
+	fileMatchesName,
+	fileMatchesStatus,
+	groupReleaseFiles,
+	trackDisplayName,
+	trackFolderLabel,
+} from "../src/client/lib/tracks.ts";
 import { getHeightsForTrack, resolveZoomWindow } from "../src/client/lib/waveform.ts";
 import { describeActiveFilter, isReleaseFavorite, isTrackFavorite } from "../src/client/state/app-state.ts";
 import { decadeState, decadesOf, rankGenres, toggleDecade } from "../src/client/lib/tuner.ts";
@@ -162,6 +169,17 @@ describe("client helpers", () => {
 		expect(extractFolderYear("Live (2011)")).toBe(2011);
 		expect(extractFolderYear("No year")).toBeNull();
 		expect(fileMatchesName(file("A/b.mp3"), "b.mp3")).toBe(true);
+
+		const vinyl = file("Collection/[1994] Mind Of A Lunatic (Vinyl)/01 Mind Of A Lunatic.mp3");
+		const web = file("Collection/[1994] Mind Of A Lunatic (WEB 2014)/01 Mind Of A Lunatic.mp3");
+		const webStatus = { filename: web.name, filePath: web.path };
+		expect(fileMatchesStatus(vinyl, webStatus)).toBe(false);
+		expect(fileMatchesStatus(web, webStatus)).toBe(true);
+		expect(fileMatchesName(vinyl, web.path)).toBe(false);
+		expect(fileMatchesName(web, web.path.replace(/\//g, "\\"))).toBe(true);
+		expect(trackDisplayName(web.path)).toBe("01 Mind Of A Lunatic.mp3");
+		expect(trackFolderLabel(web.path)).toBe("[1994] Mind Of A Lunatic (WEB 2014)");
+		expect(trackFolderLabel("Album/01.mp3")).toBe("");
 	});
 
 	test("formatters", () => {
@@ -184,9 +202,13 @@ describe("client helpers", () => {
 	test("favorites and the station chip", () => {
 		const favs = [
 			{ type: "track", filename: "a.mp3", title: "Rel", torrent_id: 1 },
+			{ type: "track", filename: "Rel/WEB/01.mp3", title: "Rel", torrent_id: 1 },
 			{ type: "release", torrent_id: 9, title: "Other" },
 		] as FavoriteItem[];
 		expect(isTrackFavorite(favs, "Rel", "a.mp3")).toBe(true);
+		expect(isTrackFavorite(favs, "Rel", "a.mp3", "Rel/Vinyl/a.mp3")).toBe(true);
+		expect(isTrackFavorite(favs, "Rel", "01.mp3", "Rel/WEB/01.mp3")).toBe(true);
+		expect(isTrackFavorite(favs, "Rel", "01.mp3", "Rel/Vinyl/01.mp3")).toBe(false);
 		expect(isTrackFavorite(favs, "Nope", "a.mp3")).toBe(false);
 		expect(isReleaseFavorite(favs, 9)).toBe(true);
 		// An older server reports only genres and an era.
