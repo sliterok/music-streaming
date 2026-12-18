@@ -9,6 +9,8 @@ import type {
 	IceServersPayload,
 	PagedHistory,
 	PagedReleases,
+	PairedEngineInfo,
+	PairingInfoPayload,
 	PublicAppConfig,
 	ReleaseCounts,
 	ReleaseFilesPayload,
@@ -120,15 +122,26 @@ export const vds = {
 	deletePreset: (id: number) => del<{ success: boolean }>(`/api/presets/${id}`),
 
 	getUserSettings: () => request<UserSettingsRow>("/api/user/settings"),
-	reportPlayback: (body: {
-		volume?: number;
-		position?: number;
-		duration?: number;
-		isPlaying?: boolean;
-		shuffleMode?: ShuffleMode;
-		loopMode?: LoopMode;
-		deviceId?: string;
-	}) => post<unknown>("/api/user/playback", body),
+	reportPlayback: (
+		body: {
+			volume?: number;
+			position?: number;
+			duration?: number;
+			isPlaying?: boolean;
+			shuffleMode?: ShuffleMode;
+			loopMode?: LoopMode;
+			deviceId?: string;
+			last_torrent_id?: number | null;
+			last_filename?: string | null;
+		},
+		opts?: { keepalive?: boolean },
+	) => request<unknown>("/api/user/playback", { method: "POST", body: JSON.stringify(body), keepalive: opts?.keepalive }),
+
+	getPairingInfo: (code: string) => request<PairingInfoPayload>(`/api/pair/info?code=${encodeURIComponent(code)}`),
+	approvePairing: (code: string, name?: string) => post<{ ok: boolean; engine: PairedEngineInfo }>("/api/pair/approve", { code, name }),
+	denyPairing: (code: string) => post<{ ok: boolean }>("/api/pair/deny", { code }),
+	listPairedEngines: () => request<{ engines: PairedEngineInfo[] }>("/api/engines"),
+	revokePairedEngine: (id: number) => del<{ ok: boolean }>(`/api/engines/${id}`),
 
 	getFavorites: () => request<{ favorites: FavoriteItem[] }>("/api/user/favorites"),
 	toggleTrackFavorite: (body: {

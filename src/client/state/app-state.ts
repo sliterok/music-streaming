@@ -18,6 +18,7 @@ import type {
 	FavoriteItem,
 	HistoryItem,
 	LoopMode,
+	PairedEngineInfo,
 	PublicAppConfig,
 	ReleaseCounts,
 	ReleaseItem,
@@ -59,6 +60,14 @@ export type DrawerState =
 	| { kind: "error"; torrentId: number | null };
 
 export type AuthFlowState = { kind: "idle" } | { kind: "starting" } | { kind: "waiting-browser"; url: string; opened: boolean };
+
+export interface PairModalState {
+	code: string;
+	deviceName: string;
+	status: "loading" | "pending" | "approved" | "denied" | "expired" | "error";
+	error?: string;
+	busy?: boolean;
+}
 
 export interface HistoryState {
 	items: HistoryItem[];
@@ -135,11 +144,13 @@ export interface AppState {
 	drawer: DrawerState;
 	engineStats: EngineStatsPayload | null;
 	engineStatsError: string | null;
+	pairedEngines: PairedEngineInfo[];
 	remote: RemoteLinkSnapshot | null;
 
 	authModalOpen: boolean;
 	authConfig: AuthConfigPayload | null;
 	authFlow: AuthFlowState;
+	pairModal: PairModalState | null;
 	desktopPromptOpen: boolean;
 	confirm: ConfirmRequest | null;
 	toasts: Toast[];
@@ -206,11 +217,13 @@ export const store = new Store<AppState>({
 	drawer: { kind: "idle" },
 	engineStats: null,
 	engineStatsError: null,
+	pairedEngines: [],
 	remote: null,
 
 	authModalOpen: false,
 	authConfig: null,
 	authFlow: { kind: "idle" },
+	pairModal: null,
 	desktopPromptOpen: false,
 	confirm: null,
 	toasts: [],

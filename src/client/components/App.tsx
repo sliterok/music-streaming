@@ -2,7 +2,7 @@ import { HistoryTab, FavoritesTab, LibraryTab } from "./Collections.tsx";
 import { MiniDock, MobileNav, MobileTopbar, Sidebar } from "./Chrome.tsx";
 import { useApp } from "./common.tsx";
 import { EngineTab } from "./EngineTab.tsx";
-import { AuthModal, ConfirmModal, DesktopPromptModal, Toasts } from "./Modals.tsx";
+import { AuthModal, ConfirmModal, DesktopPromptModal, PairEngineModal, Toasts } from "./Modals.tsx";
 import { NowPlayingTab } from "./NowPlaying.tsx";
 import { TunerTab } from "./Tuner.tsx";
 
@@ -28,6 +28,7 @@ export function App() {
 				</main>
 			</div>
 			<AuthModal />
+			<PairEngineModal />
 			<DesktopPromptModal />
 			<ConfirmModal />
 			<Toasts />

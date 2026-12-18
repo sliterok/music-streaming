@@ -6,9 +6,14 @@ import { describeDevice } from "../shared/rtc-protocol.ts";
 import type {
 	IceServerEntry,
 	IceServersPayload,
+	PairedEngineInfo,
+	PairingInfoPayload,
+	PairingPollPayload,
+	PairingStartPayload,
 	SignalClientRole,
 	SignalMessage,
 	SignalSlaveSummary,
+	UserProfile,
 } from "../shared/types.ts";
 import { statements } from "./db.ts";
 
@@ -17,6 +22,12 @@ const MAX_SLAVES_PER_ROOM = 8;
 const MAX_SIGNAL_MESSAGE_BYTES = 64 * 1024;
 export const CLOSE_REPLACED = 4000;
 const CLOSE_KICKED = 4001;
+export const CLOSE_REVOKED = 4002;
+export const ENGINE_TOKEN_PREFIX = "tre_";
+const PAIRING_TTL_MS = 10 * 60 * 1000;
+const MAX_PENDING_PAIRINGS = 100;
+const ENGINE_TOUCH_INTERVAL_MS = 60_000;
+const PAIRING_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 function getSigningSecret(): string {
 	return process.env.SESSION_SECRET || process.env.GITHUB_CLIENT_SECRET || FALLBACK_SECRET;
@@ -117,6 +128,171 @@ export function consumeOneTimeAuthTicket(rawTicket: string | null | undefined): 
 	return record.userId;
 }
 
+// ==================== Paired headless engine tokens & pairing codes ====================
+
+function hashEngineToken(rawToken: string): string {
+	return crypto.createHash("sha256").update(rawToken).digest("hex");
+}
+
+export function isEngineToken(rawToken: string | null | undefined): rawToken is string {
+	return typeof rawToken === "string" && rawToken.startsWith(ENGINE_TOKEN_PREFIX) && rawToken.length >= 24;
+}
+
+export function mintEngineToken(
+	userId: number,
+	name: string,
+): { id: number; name: string; token: string; created_at: number } {
+	const token = `${ENGINE_TOKEN_PREFIX}${base64UrlEncode(crypto.randomBytes(32))}`;
+	const row = statements.createEngineToken(userId, name, hashEngineToken(token));
+	return { id: row.id, name: row.name, token, created_at: row.created_at };
+}
+
+export function verifyEngineToken(rawToken: string | null | undefined): { userId: number; tokenId: number } | null {
+	if (!isEngineToken(rawToken)) return null;
+	const row = statements.findActiveEngineToken(hashEngineToken(rawToken));
+	if (!row) return null;
+	const user = statements.getUser(row.user_id);
+	if (!user || user.oauth_provider !== "github") return null;
+	const now = Date.now();
+	if (!row.last_used_at || now - row.last_used_at >= ENGINE_TOUCH_INTERVAL_MS) {
+		try {
+			statements.touchEngineToken(row.id, now);
+		} catch {}
+	}
+	return { userId: user.id, tokenId: row.id };
+}
+
+export function verifyAuthToken(rawToken: string | null | undefined): { userId: number; tokenId: number | null } | null {
+	const sessionUserId = verifyUserSessionToken(rawToken);
+	if (sessionUserId) return { userId: sessionUserId, tokenId: null };
+	return verifyEngineToken(rawToken);
+}
+
+interface PairingRecord {
+	code: string;
+	pollSecret: string;
+	deviceName: string;
+	status: "pending" | "approved" | "denied";
+	expiresAt: number;
+	engineToken?: string;
+	engineId?: number;
+	approvedName?: string;
+	userName?: string;
+}
+
+const pendingPairings = new Map<string, PairingRecord>();
+
+function prunePairings(now = Date.now()) {
+	for (const [code, rec] of pendingPairings) {
+		if (now > rec.expiresAt) pendingPairings.delete(code);
+	}
+	while (pendingPairings.size >= MAX_PENDING_PAIRINGS) {
+		const oldest = pendingPairings.keys().next().value;
+		if (!oldest) break;
+		pendingPairings.delete(oldest);
+	}
+}
+
+export function normalizePairingCode(raw: unknown): string | null {
+	if (typeof raw !== "string") return null;
+	const clean = raw.toUpperCase().replace(/[^A-Z0-9]/g, "");
+	if (clean.length !== 8) return null;
+	return `${clean.slice(0, 4)}-${clean.slice(4)}`;
+}
+
+function generatePairingCode(): string {
+	const bytes = crypto.randomBytes(8);
+	let chars = "";
+	for (let i = 0; i < 8; i++) {
+		chars += PAIRING_ALPHABET[(bytes[i] ?? 0) % PAIRING_ALPHABET.length];
+	}
+	return `${chars.slice(0, 4)}-${chars.slice(4)}`;
+}
+
+export function startPairing(deviceName: string, baseUrl: string): PairingStartPayload {
+	prunePairings();
+	let code = generatePairingCode();
+	while (pendingPairings.has(code)) code = generatePairingCode();
+	const pollSecret = crypto.randomBytes(24).toString("hex");
+	const cleanDevice = deviceName.trim().slice(0, 80) || "Headless Engine";
+	const expiresAt = Date.now() + PAIRING_TTL_MS;
+	pendingPairings.set(code, { code, pollSecret, deviceName: cleanDevice, status: "pending", expiresAt });
+	const cleanBase = baseUrl.replace(/\/+$/, "");
+	return { code, pollSecret, pairUrl: `${cleanBase}/?pair=${encodeURIComponent(code)}`, expiresAt };
+}
+
+export function getPairingInfo(rawCode: unknown): PairingInfoPayload | null {
+	const code = normalizePairingCode(rawCode);
+	if (!code) return null;
+	const rec = pendingPairings.get(code);
+	if (!rec) return null;
+	if (Date.now() > rec.expiresAt) {
+		pendingPairings.delete(code);
+		return { code, deviceName: rec.deviceName, status: "expired", expiresAt: rec.expiresAt };
+	}
+	return { code: rec.code, deviceName: rec.deviceName, status: rec.status, expiresAt: rec.expiresAt };
+}
+
+export function approvePairing(
+	rawCode: unknown,
+	user: UserProfile,
+	nameOverride?: string,
+): { engine: PairedEngineInfo } | { error: string; status: number } {
+	const code = normalizePairingCode(rawCode);
+	if (!code) return { error: "Invalid pairing code", status: 400 };
+	const rec = pendingPairings.get(code);
+	if (!rec || Date.now() > rec.expiresAt) {
+		if (rec) pendingPairings.delete(code);
+		return { error: "Pairing code expired or not found", status: 404 };
+	}
+	if (rec.status !== "pending") {
+		return { error: "Pairing code was already used", status: 409 };
+	}
+	const label = (typeof nameOverride === "string" && nameOverride.trim() ? nameOverride.trim() : rec.deviceName).slice(0, 80);
+	const minted = mintEngineToken(user.id, label);
+	rec.status = "approved";
+	rec.engineToken = minted.token;
+	rec.engineId = minted.id;
+	rec.approvedName = minted.name;
+	rec.userName = user.display_name || user.email || "GitHub user";
+	return {
+		engine: { id: minted.id, name: minted.name, created_at: minted.created_at, last_used_at: null, online: false },
+	};
+}
+
+export function denyPairing(rawCode: unknown): boolean {
+	const code = normalizePairingCode(rawCode);
+	if (!code) return false;
+	const rec = pendingPairings.get(code);
+	if (!rec || rec.status !== "pending") return false;
+	rec.status = "denied";
+	return true;
+}
+
+export function pollPairing(rawCode: unknown, rawSecret: unknown): PairingPollPayload {
+	const code = normalizePairingCode(rawCode);
+	const secret = typeof rawSecret === "string" ? rawSecret.trim() : "";
+	if (!code || !secret) return { status: "expired" };
+	const rec = pendingPairings.get(code);
+	if (!rec || Date.now() > rec.expiresAt) {
+		if (rec) pendingPairings.delete(code);
+		return { status: "expired" };
+	}
+	if (!safeCompareStrings(rec.pollSecret, secret)) return { status: "expired" };
+	if (rec.status === "pending") return { status: "pending", expiresAt: rec.expiresAt };
+	if (rec.status === "denied") {
+		pendingPairings.delete(code);
+		return { status: "denied" };
+	}
+	const engineToken = rec.engineToken;
+	const engineId = rec.engineId;
+	const deviceName = rec.approvedName || rec.deviceName;
+	const userName = rec.userName || "";
+	pendingPairings.delete(code);
+	if (!engineToken || !engineId) return { status: "expired" };
+	return { status: "approved", engineToken, engineId, deviceName, userName };
+}
+
 const turnCache = new Map<number, { iceServers: IceServerEntry[]; expiresAt: number }>();
 
 export function isTurnConfigured(): boolean {
@@ -204,7 +380,7 @@ interface SlaveConn extends SignalSlaveSummary {
 
 interface UserSignalRoom {
 	userId: number;
-	master: { ws: WebSocket; connectedAt: number; runtime?: string } | null;
+	master: { ws: WebSocket; connectedAt: number; runtime?: string; tokenId: number | null } | null;
 	slaves: Map<string, SlaveConn>;
 }
 
@@ -219,20 +395,39 @@ export function hasActiveMasterForUser(userId: number): boolean {
 	return Boolean(room?.master && room.master.ws.readyState === WebSocket.OPEN);
 }
 
+export function getActiveMasterTokenId(userId: number): number | null {
+	const room = rooms.get(userId);
+	if (!room?.master || room.master.ws.readyState !== WebSocket.OPEN) return null;
+	return room.master.tokenId;
+}
+
+export function disconnectMasterByTokenId(userId: number, tokenId: number): boolean {
+	const room = rooms.get(userId);
+	if (!room?.master || room.master.tokenId !== tokenId) return false;
+	try {
+		room.master.ws.close(CLOSE_REVOKED, "Paired engine token was revoked");
+	} catch {}
+	return true;
+}
+
 /**
- * Only a valid signed session token for a GitHub account may join a room, so a
- * spoofed `radio_user_id` cookie can never reach another account's master.
+ * Only a valid signed session token or paired engine token for a GitHub account
+ * may join a room, so a spoofed `radio_user_id` cookie can never reach a master.
  */
-export function resolveSignalUser(req: IncomingMessage, parsedUrl: URL): number | null {
+export function resolveSignalAuth(req: IncomingMessage, parsedUrl: URL): { userId: number; tokenId: number | null } | null {
 	const authHeader = req.headers.authorization;
 	const bearerToken = authHeader?.startsWith("Bearer ") ? authHeader.slice(7).trim() : null;
-	const userId =
-		verifyUserSessionToken(bearerToken) ||
-		verifyUserSessionToken(parsedUrl.searchParams.get("auth_token")) ||
-		verifyUserSessionToken(parseCookieHeader(req.headers.cookie, "radio_auth_token"));
-	if (!userId) return null;
-	const user = statements.getUser(userId);
-	return user && user.oauth_provider === "github" ? user.id : null;
+	const auth =
+		verifyAuthToken(bearerToken) ||
+		verifyAuthToken(parsedUrl.searchParams.get("auth_token")) ||
+		verifyAuthToken(parseCookieHeader(req.headers.cookie, "radio_auth_token"));
+	if (!auth) return null;
+	const user = statements.getUser(auth.userId);
+	return user && user.oauth_provider === "github" ? { userId: user.id, tokenId: auth.tokenId } : null;
+}
+
+export function resolveSignalUser(req: IncomingMessage, parsedUrl: URL): number | null {
+	return resolveSignalAuth(req, parsedUrl)?.userId ?? null;
 }
 
 function rejectUpgrade(socket: Duplex, status: string) {
@@ -260,7 +455,7 @@ function slaveSummaries(room: UserSignalRoom): SignalSlaveSummary[] {
 	}));
 }
 
-function attachMaster(room: UserSignalRoom, ws: WebSocket, parsedUrl: URL) {
+function attachMaster(room: UserSignalRoom, ws: WebSocket, parsedUrl: URL, tokenId: number | null) {
 	const userId = room.userId;
 	if (room.master && room.master.ws !== ws) {
 		try {
@@ -269,7 +464,7 @@ function attachMaster(room: UserSignalRoom, ws: WebSocket, parsedUrl: URL) {
 	}
 	const connectedAt = Date.now();
 	const runtime = (parsedUrl.searchParams.get("runtime") || "bun").slice(0, 32);
-	room.master = { ws, connectedAt, runtime };
+	room.master = { ws, connectedAt, runtime, tokenId };
 
 	sendWsJson(ws, { type: "room-state", masterOnline: true, masterInfo: { connectedAt, runtime }, slaves: slaveSummaries(room) });
 	for (const slave of room.slaves.values()) {
@@ -383,18 +578,18 @@ export function attachSignalingServer(httpServer: HttpServer) {
 			return;
 		}
 
-		const userId = resolveSignalUser(req, parsedUrl);
-		if (!userId) {
+		const auth = resolveSignalAuth(req, parsedUrl);
+		if (!auth) {
 			rejectUpgrade(socket, "401 Unauthorized");
 			return;
 		}
 
 		wss.handleUpgrade(req, socket, head, (ws) => {
 			const role: SignalClientRole = parsedUrl.searchParams.get("role") === "master" ? "master" : "slave";
-			let room = rooms.get(userId);
+			let room = rooms.get(auth.userId);
 			if (!room) {
-				room = { userId, master: null, slaves: new Map() };
-				rooms.set(userId, room);
+				room = { userId: auth.userId, master: null, slaves: new Map() };
+				rooms.set(auth.userId, room);
 			}
 
 			const tracked = ws as WebSocket & { isAlive?: boolean };
@@ -404,7 +599,7 @@ export function attachSignalingServer(httpServer: HttpServer) {
 			});
 			ws.on("error", (err) => console.warn("[Signal] Socket error:", err.message));
 
-			if (role === "master") attachMaster(room, ws, parsedUrl);
+			if (role === "master") attachMaster(room, ws, parsedUrl, auth.tokenId);
 			else attachSlave(room, ws, req, parsedUrl);
 		});
 	});

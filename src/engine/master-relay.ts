@@ -50,6 +50,9 @@ const MAX_QUEUED_TRANSFERS = 64;
 const TRANSFER_DISPLAY_MS = 4000;
 /** Close code the VDS uses when a newer desktop takes over the master role. */
 const CLOSE_REPLACED = 4000;
+/** Close code the VDS uses when a paired engine token is revoked by the user. */
+const CLOSE_REVOKED = 4002;
+const ENGINE_TOKEN_PREFIX = "tre_";
 const FALLBACK_STUN = "stun:stun.cloudflare.com:3478";
 
 interface TransferJob {
@@ -191,6 +194,7 @@ export interface MasterRelayOptions {
 	engine: LocalP2PEngine;
 	vdsUrl: string;
 	deviceName?: string;
+	onStateChange?: (state: SignalingState, error: string | null) => void;
 }
 
 /**
@@ -201,9 +205,11 @@ export class MasterRelay {
 	private readonly engine: LocalP2PEngine;
 	private readonly vdsUrl: string;
 	private readonly deviceName: string;
+	private readonly onStateChange?: (state: SignalingState, error: string | null) => void;
 	readonly available: boolean;
 
 	private sessionToken: string | null = null;
+	private sessionIdentity: string | null = null;
 	private sessionUserId: number | null = null;
 	private ws: WebSocket | null = null;
 	private state: SignalingState;
@@ -221,6 +227,7 @@ export class MasterRelay {
 		this.engine = options.engine;
 		this.vdsUrl = options.vdsUrl.replace(/\/+$/, "");
 		this.deviceName = options.deviceName ?? describeHost();
+		this.onStateChange = options.onStateChange;
 		this.available = MasterRelay.probeNativeWebRtc();
 		this.state = this.available ? "signed-out" : "unavailable";
 		if (!this.available) {
@@ -243,29 +250,39 @@ export class MasterRelay {
 
 	// ==================== Session & signaling ====================
 
+	private setState(state: SignalingState, error: string | null = this.error) {
+		const changed = this.state !== state || this.error !== error;
+		this.state = state;
+		this.error = error;
+		if (changed) this.onStateChange?.(state, error);
+	}
+
 	setSession(token: string | null) {
 		if (!this.available || this.destroyed) return;
 		const cleanToken = typeof token === "string" && token.trim() ? token.trim() : null;
-		const userId = peekSessionUserId(cleanToken);
+		const isPairedToken = Boolean(cleanToken && cleanToken.startsWith(ENGINE_TOKEN_PREFIX) && cleanToken.length >= 24);
+		const userId = isPairedToken ? null : peekSessionUserId(cleanToken);
+		const identity = isPairedToken ? `engine:${cleanToken}` : userId ? `user:${userId}` : null;
 
-		if (!cleanToken || !userId) {
+		if (!cleanToken || !identity) {
 			this.sessionToken = null;
+			this.sessionIdentity = null;
 			this.sessionUserId = null;
 			this.disconnectSignaling();
 			this.closeAllPeers();
-			this.state = "signed-out";
-			this.error = null;
+			this.setState("signed-out", null);
 			return;
 		}
 
-		const sameUser = userId === this.sessionUserId;
+		const sameIdentity = identity === this.sessionIdentity;
 		this.sessionToken = cleanToken;
-		if (sameUser && (this.state === "online" || this.state === "connecting")) return;
+		if (sameIdentity && (this.state === "online" || this.state === "connecting")) return;
 
-		if (!sameUser) {
+		if (!sameIdentity) {
 			this.closeAllPeers();
 			this.iceCache = null;
 		}
+		this.sessionIdentity = identity;
 		this.sessionUserId = userId;
 		this.disconnectSignaling();
 		this.reconnectDelay = RECONNECT_BASE_MS;
@@ -304,14 +321,21 @@ export class MasterRelay {
 	private async connectSignaling() {
 		const token = this.sessionToken;
 		if (!token || this.destroyed) return;
-		this.state = "connecting";
+		this.setState("connecting", null);
 
 		// Validates the token and warms the TURN credentials before the room opens.
 		const ice = await this.loadIceServers(true);
 		if (token !== this.sessionToken || this.destroyed) return;
 		if (ice === "unauthorized") {
-			this.state = "signed-out";
-			this.error = "Desktop session expired — sign in again to stream to your phone";
+			const isPaired = token.startsWith(ENGINE_TOKEN_PREFIX);
+			this.sessionToken = null;
+			this.sessionIdentity = null;
+			this.setState(
+				"signed-out",
+				isPaired
+					? "Paired engine token expired or was revoked — run with --pair to link again"
+					: "Desktop session expired — sign in again to stream to your phone",
+			);
 			return;
 		}
 
@@ -324,8 +348,7 @@ export class MasterRelay {
 					? new WebSocket(url, { headers: { Authorization: `Bearer ${token}` } } as unknown as string[])
 					: new WebSocket(`${url}&auth_token=${encodeURIComponent(token)}`);
 		} catch (err) {
-			this.state = "offline";
-			this.error = (err as Error).message;
+			this.setState("offline", (err as Error).message);
 			this.scheduleReconnect();
 			return;
 		}
@@ -333,9 +356,8 @@ export class MasterRelay {
 
 		ws.onopen = () => {
 			if (this.ws !== ws) return;
-			this.state = "online";
-			this.error = null;
 			this.reconnectDelay = RECONNECT_BASE_MS;
+			this.setState("online", null);
 		};
 		ws.onmessage = (event: MessageEvent) => {
 			if (this.ws !== ws) return;
@@ -346,12 +368,17 @@ export class MasterRelay {
 			if (this.ws !== ws) return;
 			this.ws = null;
 			if (event.code === CLOSE_REPLACED) {
-				this.state = "offline";
-				this.error = "Another Torrent Radio desktop took over streaming for this account";
+				this.setState("offline", "Another Torrent Radio engine took over streaming for this account");
 				return;
 			}
-			this.state = "offline";
-			this.error = event.reason || "Signaling connection lost — retrying";
+			if (event.code === CLOSE_REVOKED) {
+				this.sessionToken = null;
+				this.sessionIdentity = null;
+				this.closeAllPeers();
+				this.setState("signed-out", "Paired engine token was revoked — run with --pair to link again");
+				return;
+			}
+			this.setState("offline", event.reason || "Signaling connection lost — retrying");
 			this.scheduleReconnect();
 		};
 	}

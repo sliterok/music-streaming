@@ -2,9 +2,11 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import type { Socket } from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { LocalHealthPayload, TrayStats } from "../shared/types.ts";
+import type { LocalHealthPayload, SignalingState, TrayStats } from "../shared/types.ts";
+import { clearSavedEngineAuth, loadSavedEngineAuth, runHeadlessPairing } from "./engine-auth.ts";
 import { LocalP2PEngine, audioMimeType } from "./local-engine.ts";
 import { MasterRelay } from "./master-relay.ts";
 import { isOpenableExternalUrl, openWithSystemHandler } from "./open-external.ts";
@@ -22,11 +24,13 @@ export interface LocalServerOptions {
 	shell?: ShellKind;
 	/** Where engine preferences (seeding policy) are persisted. `null` keeps them in memory. */
 	settingsPath?: string | null;
+	deviceName?: string;
 	engine?: LocalP2PEngine;
 	/** Opens a URL in the system browser or the registered protocol handler. */
 	openExternal?: (url: string) => boolean | Promise<boolean>;
 	/** Called after the system browser hands an auth result back over the loopback callback. */
 	onAuthCallback?: (result: { ok: boolean; error?: string }) => void;
+	onMasterStateChange?: (state: SignalingState, error: string | null) => void;
 }
 
 export interface LocalServerHandle {
@@ -195,7 +199,12 @@ export async function startLocalP2PServer(options: LocalServerOptions = {}): Pro
 	const originMatcher = buildOriginMatcher(vdsUrl, extraOrigins);
 	const settings = new SettingsStore(options.settingsPath === undefined ? defaultSettingsPath() : options.settingsPath);
 	const engine = options.engine ?? new LocalP2PEngine({ settings, shell });
-	const master = new MasterRelay({ engine, vdsUrl });
+	const master = new MasterRelay({
+		engine,
+		vdsUrl,
+		deviceName: options.deviceName,
+		onStateChange: options.onMasterStateChange,
+	});
 	const openExternal = options.openExternal ?? openWithSystemHandler;
 	const sockets = new Set<Socket>();
 
@@ -550,27 +559,101 @@ function isEntryPoint(): boolean {
 	return Boolean(invoked) && fileURLToPath(import.meta.url).toLowerCase() === invoked.toLowerCase();
 }
 
+interface CliOptions {
+	vdsUrlArg?: string;
+	pair: boolean;
+	unpair: boolean;
+	name?: string;
+}
+
+function parseCliArgs(argv: string[]): CliOptions {
+	const out: CliOptions = { pair: false, unpair: false };
+	for (let i = 0; i < argv.length; i++) {
+		const arg = argv[i] ?? "";
+		if (arg === "--pair" || arg === "--link" || arg === "--headless") {
+			out.pair = true;
+		} else if (arg === "--unpair") {
+			out.unpair = true;
+		} else if (arg === "--name" && argv[i + 1]) {
+			out.name = argv[++i];
+		} else if (arg.startsWith("--name=")) {
+			out.name = arg.slice("--name=".length);
+		} else if (!arg.startsWith("-") && !out.vdsUrlArg) {
+			out.vdsUrlArg = arg;
+		}
+	}
+	return out;
+}
+
 if (isEntryPoint()) {
 	loadDotEnvIfPresent();
-	const port = process.env.LOCAL_PORT ? parseInt(process.env.LOCAL_PORT, 10) : 0;
-	startLocalP2PServer({ port, vdsUrl: resolveVdsUrl(process.argv[2]) })
-		.then((instance) => {
-			const runtimeName = typeof Bun !== "undefined" ? `Bun ${Bun.version}` : `Node ${process.version}`;
-			console.log(`[Local P2P Streamer] Running under ${runtimeName}`);
-			console.log(`[Local P2P Streamer] Listening on http://${instance.host}:${instance.port}`);
-			console.log(`[Local P2P Streamer] Allowed VDS Origin: ${instance.vdsUrl}`);
-			console.log(`[Local P2P Streamer] Open in browser to use the local bridge:\n  ${instance.browserUrl}`);
+	const cli = parseCliArgs(process.argv.slice(2));
+	const vdsUrl = resolveVdsUrl(cli.vdsUrlArg);
 
-			const shutdown = async () => {
-				console.log("\n[Local P2P Streamer] Shutting down...");
-				await instance.close();
-				process.exit(0);
-			};
-			process.on("SIGINT", shutdown);
-			process.on("SIGTERM", shutdown);
-		})
-		.catch((err) => {
-			console.error("[Local P2P Streamer Fatal]", err);
-			process.exit(1);
+	if (cli.unpair) {
+		const removed = clearSavedEngineAuth();
+		console.log(removed ? "[Local P2P Streamer] Removed saved paired engine token." : "[Local P2P Streamer] No saved paired engine token found.");
+		process.exit(0);
+	}
+
+	const port = process.env.LOCAL_PORT ? parseInt(process.env.LOCAL_PORT, 10) : 0;
+
+	(async () => {
+		let paired = loadSavedEngineAuth(vdsUrl);
+		const envToken = process.env.ENGINE_TOKEN?.trim() || "";
+		const deviceName = cli.name?.trim() || paired?.deviceName || `${os.hostname()} (${process.platform})`;
+
+		if (cli.pair) {
+			paired = await runHeadlessPairing({
+				vdsUrl,
+				deviceName,
+				onPrompt: (started) => {
+					console.log("\n============================================================");
+					console.log("  Pair this headless Torrent Radio engine with your account");
+					console.log("============================================================");
+					console.log(`  Open this URL on your phone or laptop:\n    ${started.pairUrl}`);
+					console.log(`  Pairing code: ${started.code}`);
+					console.log("  Waiting for approval (expires in 10 minutes)...\n");
+				},
+			});
+			console.log(`[Local P2P Streamer] Paired with @${paired.userName || "GitHub"} as "${paired.deviceName}".`);
+		}
+
+		const activeToken = envToken || paired?.token || null;
+		const instance = await startLocalP2PServer({
+			port,
+			vdsUrl,
+			deviceName: paired?.deviceName || deviceName,
+			onMasterStateChange: (state, error) => {
+				if (state === "online") {
+					console.log(`[Headless Master] Online on ${vdsUrl} — ready for remote devices.`);
+				} else if (error) {
+					console.warn(`[Headless Master] ${state}: ${error}`);
+				}
+			},
 		});
+
+		const runtimeName = typeof Bun !== "undefined" ? `Bun ${Bun.version}` : `Node ${process.version}`;
+		console.log(`[Local P2P Streamer] Running under ${runtimeName}`);
+		console.log(`[Local P2P Streamer] Listening on http://${instance.host}:${instance.port}`);
+		console.log(`[Local P2P Streamer] Allowed VDS Origin: ${instance.vdsUrl}`);
+
+		if (activeToken) {
+			instance.master.setSession(activeToken);
+		} else {
+			console.log(`[Local P2P Streamer] Open in browser to use the local bridge:\n  ${instance.browserUrl}`);
+			console.log(`[Local P2P Streamer] Running headless? Link your GitHub account with:\n  pnpm start:local ${vdsUrl} --pair`);
+		}
+
+		const shutdown = async () => {
+			console.log("\n[Local P2P Streamer] Shutting down...");
+			await instance.close();
+			process.exit(0);
+		};
+		process.on("SIGINT", shutdown);
+		process.on("SIGTERM", shutdown);
+	})().catch((err) => {
+		console.error("[Local P2P Streamer Fatal]", err instanceof Error ? err.message : err);
+		process.exit(1);
+	});
 }

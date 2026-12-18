@@ -133,6 +133,17 @@ db.exec(`
     last_filename TEXT,
     updated_at INTEGER NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS engine_tokens (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    token_hash TEXT UNIQUE NOT NULL,
+    created_at INTEGER NOT NULL,
+    last_used_at INTEGER,
+    revoked_at INTEGER
+  );
+  CREATE INDEX IF NOT EXISTS idx_engine_tokens_user ON engine_tokens(user_id, revoked_at);
 `);
 
 db.exec(`
@@ -1107,6 +1118,52 @@ export const statements = {
 			)
 			.get(userId, title, filename);
 		return Boolean(row);
+	},
+
+	createEngineToken(
+		userId: number,
+		name: string,
+		tokenHash: string,
+	): { id: number; name: string; created_at: number; last_used_at: null } {
+		const cleanName = name.trim().slice(0, 80) || "Headless Engine";
+		const created_at = Date.now();
+		const res = db
+			.prepare("INSERT INTO engine_tokens (user_id, name, token_hash, created_at) VALUES (?, ?, ?, ?)")
+			.run(userId, cleanName, tokenHash, created_at);
+		return { id: Number(res.lastInsertRowid), name: cleanName, created_at, last_used_at: null };
+	},
+
+	findActiveEngineToken(
+		tokenHash: string,
+	): { id: number; user_id: number; name: string; last_used_at: number | null } | null {
+		return (
+			db
+				.prepare<{ id: number; user_id: number; name: string; last_used_at: number | null }>(
+					"SELECT id, user_id, name, last_used_at FROM engine_tokens WHERE token_hash = ? AND revoked_at IS NULL",
+				)
+				.get(tokenHash) ?? null
+		);
+	},
+
+	touchEngineToken(id: number, now = Date.now()): void {
+		db.prepare("UPDATE engine_tokens SET last_used_at = ? WHERE id = ?").run(now, id);
+	},
+
+	listEngineTokens(
+		userId: number,
+	): Array<{ id: number; name: string; created_at: number; last_used_at: number | null }> {
+		return db
+			.prepare<{ id: number; name: string; created_at: number; last_used_at: number | null }>(
+				"SELECT id, name, created_at, last_used_at FROM engine_tokens WHERE user_id = ? AND revoked_at IS NULL ORDER BY created_at DESC",
+			)
+			.all(userId);
+	},
+
+	revokeEngineToken(userId: number, id: number): boolean {
+		const res = db
+			.prepare("UPDATE engine_tokens SET revoked_at = ? WHERE id = ? AND user_id = ? AND revoked_at IS NULL")
+			.run(Date.now(), id, userId);
+		return res.changes > 0;
 	},
 };
 

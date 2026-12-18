@@ -13,15 +13,23 @@ import type {
 } from "../shared/types.ts";
 import { CatalogInputError, stationFromInput, statements, type FilterInput } from "./db.ts";
 import {
+	approvePairing,
 	attachSignalingServer,
 	consumeOneTimeAuthTicket,
 	createOneTimeAuthTicket,
+	denyPairing,
+	disconnectMasterByTokenId,
+	getActiveMasterTokenId,
 	getIceServersForUser,
+	getPairingInfo,
 	hasActiveMasterForUser,
 	isTurnConfigured,
 	parseCookieHeader,
+	pollPairing,
 	signOAuthState,
 	signUserSessionToken,
+	startPairing,
+	verifyAuthToken,
 	verifyOAuthState,
 	verifyUserSessionToken,
 } from "./signaling.ts";
@@ -205,7 +213,7 @@ app.use((req, res, next) => {
 	const authHeader = req.headers.authorization;
 	const bearerToken = authHeader?.startsWith("Bearer ") ? authHeader.slice(7).trim() : null;
 	const tokenUserId =
-		verifyUserSessionToken(bearerToken) || verifyUserSessionToken(getCookie(req, "radio_auth_token"));
+		verifyAuthToken(bearerToken)?.userId || verifyUserSessionToken(getCookie(req, "radio_auth_token"));
 
 	let userId: number | null = null;
 	if (tokenUserId && statements.getUser(tokenUserId)) {
@@ -470,6 +478,76 @@ app.post("/api/auth/logout", (_req, res) => {
 	res.json({ success: true, guestId: guest.id });
 });
 
+// ==================== Headless engine device pairing & token management ====================
+
+app.post("/api/pair/start", (req, res) => {
+	const deviceName = typeof req.body?.deviceName === "string" ? req.body.deviceName : "Headless Engine";
+	res.json(startPairing(deviceName, getAppBaseUrl(req)));
+});
+
+app.get("/api/pair/poll", (req, res) => {
+	const code = typeof req.query.code === "string" ? req.query.code : "";
+	const secret = typeof req.query.secret === "string" ? req.query.secret : "";
+	res.json(pollPairing(code, secret));
+});
+
+app.get("/api/pair/info", (req, res) => {
+	const code = typeof req.query.code === "string" ? req.query.code : "";
+	const info = getPairingInfo(code);
+	if (!info) {
+		res.status(404).json({ error: "Pairing code not found or expired" });
+		return;
+	}
+	res.json(info);
+});
+
+app.post("/api/pair/approve", (req, res) => {
+	const user = requireGitHubUser(req, res);
+	if (!user) return;
+	const { code, name } = (req.body || {}) as { code?: unknown; name?: unknown };
+	const result = approvePairing(code, user, typeof name === "string" ? name : undefined);
+	if ("error" in result) {
+		res.status(result.status).json({ error: result.error });
+		return;
+	}
+	res.json({ ok: true, engine: result.engine });
+});
+
+app.post("/api/pair/deny", (req, res) => {
+	const user = requireGitHubUser(req, res);
+	if (!user) return;
+	denyPairing(req.body?.code);
+	res.json({ ok: true });
+});
+
+app.get("/api/engines", (req, res) => {
+	const user = requireGitHubUser(req, res);
+	if (!user) return;
+	const activeTokenId = getActiveMasterTokenId(user.id);
+	const engines = statements.listEngineTokens(user.id).map((row) => ({
+		...row,
+		online: activeTokenId !== null && activeTokenId === row.id,
+	}));
+	res.json({ engines });
+});
+
+app.delete("/api/engines/:id", (req, res) => {
+	const user = requireGitHubUser(req, res);
+	if (!user) return;
+	const id = parsePresetId(req.params.id);
+	if (!id) {
+		res.status(400).json({ error: "Invalid engine id" });
+		return;
+	}
+	const revoked = statements.revokeEngineToken(user.id, id);
+	if (!revoked) {
+		res.status(404).json({ error: "Engine not found" });
+		return;
+	}
+	disconnectMasterByTokenId(user.id, id);
+	res.json({ ok: true });
+});
+
 app.get("/api/artwork", (req, res) => {
 	const size = Math.min(1024, Math.max(16, parseInt(String(req.query.size || "512"), 10) || 512));
 	const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="${size}" height="${size}">
@@ -695,7 +773,10 @@ app.get("/api/auth/me", (req, res) => {
 
 app.get("/api/user/settings", (req, res) => {
 	try {
-		res.json(statements.getUserSettings(req.userId));
+		const settings = statements.getUserSettings(req.userId);
+		const rawRelease = settings.last_torrent_id ? statements.getTorrentById.get(settings.last_torrent_id) ?? null : null;
+		const last_release = rawRelease && rawRelease.status === "active" ? rawRelease : null;
+		res.json({ ...settings, last_release });
 	} catch (err) {
 		res.status(500).json({ error: (err as Error).message });
 	}

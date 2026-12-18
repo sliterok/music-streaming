@@ -72,6 +72,7 @@ const LOW_CANDIDATES = 4;
 const TUNER_SAMPLE_SIZE = 8;
 
 const EMPTY_EVENTS: EngineEvents = { deadReleaseIds: [], discoveredFiles: [] };
+const PENDING_PAIR_KEY = "torrent_radio_pending_pair";
 
 const SHELL_TABS: Record<string, TabId> = {
 	engine: "tabEngine",
@@ -232,6 +233,10 @@ export class AppController {
 	private lastPlayheadSync = 0;
 
 	// Catalog bookkeeping
+	private savedResume: { release: ReleaseItem; filename: string; position: number; duration: number } | null = null;
+	private restoredSlotId: number | null = null;
+	private restoredSeek: { slotId: number; position: number; duration: number } | null = null;
+	private bootstrappingBridge = false;
 	private currentHistoryId: number | null = null;
 	private skipNextHistoryRecord = false;
 	private historySlotId: number | null = null;
@@ -298,16 +303,18 @@ export class AppController {
 			void this.loadHistory(true);
 			await this.loadFiltersAndSettings();
 			void this.loadReleaseCounts();
+			void this.loadPairedEngines();
 
 			if (this.local) {
 				void this.syncMasterSession();
 				setInterval(() => void this.syncMasterSession(), MASTER_SESSION_REFRESH_MS);
-				await this.feedCandidates(false);
+				await this.bootstrapBridge(this.local);
 				this.startPolling();
 			} else {
 				this.maybeStartRemote();
 			}
 			await this.refreshStatus();
+			this.checkPendingPairPrompt();
 		} catch (err) {
 			console.error("Init error", err);
 		} finally {
@@ -334,6 +341,16 @@ export class AppController {
 				if (isLoopMode(settings.loop_mode)) patch.loopMode = settings.loop_mode;
 				store.set(patch);
 				if (settings.volume !== undefined && settings.volume !== null) this.applyVolume(settings.volume, false);
+				if (settings.last_release && settings.last_release.magnet) {
+					this.savedResume = {
+						release: settings.last_release,
+						filename: settings.last_filename || "",
+						position: Math.max(0, Number(settings.playback_position) || 0),
+						duration: Math.max(0, Number(settings.playback_duration) || 0),
+					};
+				} else {
+					this.savedResume = null;
+				}
 			}
 		} catch (err) {
 			console.warn("Settings load error", err);
@@ -369,7 +386,7 @@ export class AppController {
 
 		if (mode === "slave") {
 			this.bridge = this.remote;
-			void this.feedCandidates(false);
+			if (this.remote) void this.bootstrapBridge(this.remote);
 			void this.refreshStatus();
 		} else if (mode === "demo") {
 			this.bridge = null;
@@ -395,6 +412,14 @@ export class AppController {
 	private checkUrlAuthParams() {
 		const params = new URLSearchParams(window.location.search);
 		let changed = false;
+		if (params.get("pair")) {
+			const code = params.get("pair") || "";
+			params.delete("pair");
+			changed = true;
+			try {
+				sessionStorage.setItem(PENDING_PAIR_KEY, code);
+			} catch {}
+		}
 		if (params.get("login_success")) {
 			params.delete("login_success");
 			params.delete("user_id");
@@ -525,8 +550,10 @@ export class AppController {
 		void this.loadReleaseCounts();
 		void this.loadFiltersAndSettings();
 		await this.syncMasterSession();
+		void this.loadPairedEngines();
 		this.maybeStartRemote();
 		void this.refreshStatus();
+		this.checkPendingPairPrompt();
 	}
 
 	async logout() {
@@ -542,7 +569,7 @@ export class AppController {
 			if (this.local) await this.local.setMasterSession(null).catch(() => {});
 			this.stopRemote();
 			setGuestIdentity(null);
-			store.set({ user: null, authModalOpen: false });
+			store.set({ user: null, authModalOpen: false, pairedEngines: [] });
 			await this.fetchCurrentUser();
 			void this.loadHistory(true);
 			void this.loadFavorites();
@@ -705,7 +732,10 @@ export class AppController {
 			const mine = !status.activeDeviceId || status.activeDeviceId === myDeviceId;
 			if (this.wantPlaying && mine) void this.loadSlot(status.slotId, true);
 			// Local audio is free to preload; a remote device only fetches what it plays.
-			else if (!this.wantPlaying && bridge.kind === "local") void this.loadSlot(status.slotId, false);
+			else if (!this.wantPlaying && bridge.kind === "local") {
+				const startAt = this.restoredSeek?.slotId === status.slotId ? this.restoredSeek.position : 0;
+				void this.loadSlot(status.slotId, false, startAt);
+			}
 		}
 
 		void this.updateCover(status);
@@ -777,6 +807,18 @@ export class AppController {
 
 	private onNewSlot(status: EngineStatus) {
 		this.setAmbientHue(status.title || status.filename);
+		if (status.slotId && status.slotId !== this.restoredSlotId && status.dbId && status.filename) {
+			this.restoredSlotId = null;
+			this.restoredSeek = null;
+			vds.reportPlayback({
+				last_torrent_id: status.dbId,
+				last_filename: status.filename,
+				position: 0,
+				duration: 0,
+				isPlaying: this.wantPlaying,
+				deviceId: myDeviceId,
+			}).catch(() => {});
+		}
 	}
 
 	/** Slot metadata by id, so history can be written when a slot actually starts playing. */
@@ -841,6 +883,78 @@ export class AppController {
 			if (deadIds.length > 0) void this.loadReleaseCounts();
 		} finally {
 			this.syncingEvents = false;
+		}
+	}
+
+	/**
+	 * Initializes a newly connected engine: if it is idle and the VDS remembers
+	 * the user's last release/track/position, restores it paused before queueing
+	 * upcoming station candidates behind it.
+	 */
+	private async bootstrapBridge(bridge: EngineBridge) {
+		if (this.bootstrappingBridge) return;
+		this.bootstrappingBridge = true;
+		try {
+			const current = await bridge.getStatus().catch(() => null);
+			if (bridge !== this.bridge) return;
+			if (current && (current.hasSlot || current.slotId || current.isInitializing)) {
+				this.savedResume = null;
+				this.applyEngineStatus(current, { allowHandover: true });
+				if ((current.candidateCount ?? 0) < LOW_CANDIDATES) void this.feedCandidates(false);
+				return;
+			}
+			const saved = this.savedResume;
+			if (saved) {
+				this.savedResume = null;
+				const resumePos =
+					saved.position > 1 && (saved.duration <= 0 || saved.position < saved.duration - 2) ? saved.position : 0;
+				const { shuffleMode, loopMode } = store.get();
+				store.set({ playLabel: "Restoring last release..." });
+				try {
+					await bridge.setModes({ shuffleMode, loopMode }).catch(() => {});
+					const restored = await bridge.play({
+						release: toReleaseRef(saved.release),
+						filename: saved.filename || undefined,
+					});
+					if (bridge === this.bridge && restored.slotId) {
+						this.restoredSlotId = restored.slotId;
+						this.restoredSeek = resumePos > 0 ? { slotId: restored.slotId, position: resumePos, duration: saved.duration } : null;
+						this.skipNextHistoryRecord = true;
+						await bridge
+							.reportPlayback({
+								deviceId: myDeviceId,
+								deviceName: myDeviceName,
+								slotId: restored.slotId,
+								position: resumePos,
+								duration: saved.duration,
+								playing: false,
+							})
+							.catch(() => {});
+						const seeded: EngineStatus = {
+							...restored,
+							playback: {
+								slotId: restored.slotId,
+								position: resumePos,
+								duration: saved.duration,
+								playing: false,
+								deviceId: myDeviceId,
+								deviceName: myDeviceName,
+								ageMs: 0,
+							},
+						};
+						store.set({ playLabel: null });
+						this.applyEngineStatus(seeded, { allowHandover: false, fromSwitch: true });
+						await this.feedCandidates(false);
+						return;
+					}
+				} catch (err) {
+					console.warn("Could not restore previous release:", errorMessage(err));
+					store.set({ playLabel: null });
+				}
+			}
+			await this.feedCandidates(false);
+		} finally {
+			this.bootstrappingBridge = false;
 		}
 	}
 
@@ -974,10 +1088,14 @@ export class AppController {
 	}
 
 	togglePlay(force?: boolean) {
+		const currentlyPlaying = this.wantPlaying || !this.audio.el.paused;
+		const shouldPlay = force ?? !currentlyPlaying;
+		if (!shouldPlay) {
+			this.pausePlayback(Boolean(this.bridge));
+			return;
+		}
 		if (!this.requirePlayback()) return;
-		const shouldPlay = force ?? !this.wantPlaying;
-		if (shouldPlay) void this.startPlayback();
-		else this.pausePlayback(true);
+		void this.startPlayback();
 	}
 
 	private async startPlayback() {
@@ -1054,6 +1172,8 @@ export class AppController {
 	private beginSwitch(label: string): number {
 		const seq = ++this.switchSeq;
 		this.switching = true;
+		this.restoredSeek = null;
+		this.restoredSlotId = null;
 		if (!this.audio.el.paused) {
 			this.audio.transitioning = true;
 			this.audio.el.pause();
@@ -1282,6 +1402,7 @@ export class AppController {
 	seekTo(time: number, report = false) {
 		const duration = this.audio.duration;
 		if (!duration) return;
+		this.restoredSeek = null;
 		const target = Math.max(0, Math.min(duration, time));
 		this.audio.el.currentTime = target;
 		// A remote device fetches from the new position right away.
@@ -1395,9 +1516,13 @@ export class AppController {
 			const el = this.audio.el;
 			const current = this.lastEngineStatus?.slotId ?? null;
 			const showLocal = current === null || this.loadedSlotId === current;
+			const pending = showLocal && this.restoredSeek && this.restoredSeek.slotId === current ? this.restoredSeek : null;
+			if (pending && el.readyState >= HTMLMediaElement.HAVE_METADATA) this.restoredSeek = null;
+			const localTime = el.currentTime || 0;
+			const localDuration = this.audio.duration;
 			store.set({
-				currentTime: showLocal ? el.currentTime || 0 : 0,
-				duration: showLocal ? this.audio.duration : 0,
+				currentTime: showLocal ? (localTime > 0 || !pending ? localTime : pending.position) : 0,
+				duration: showLocal ? (localDuration > 0 || !pending ? localDuration : pending.duration) : 0,
 				bufferedFrac: showLocal ? this.audio.bufferedFraction() : 0,
 				remotePlayer: null,
 			});
@@ -1416,17 +1541,50 @@ export class AppController {
 		}
 	}
 
-	private reportProgress(extra: { isPlaying?: boolean; position?: number } = {}) {
-		const hasExtra = Object.keys(extra).length > 0;
+	private reportProgress(extra: { isPlaying?: boolean; position?: number; keepalive?: boolean } = {}) {
+		const hasExtra = extra.isPlaying !== undefined || extra.position !== undefined;
 		const duration = this.audio.duration;
 		if (!hasExtra && !duration) return;
 		const el = this.audio.el;
 		const position = extra.position ?? (Number.isFinite(el.currentTime) ? el.currentTime : 0);
 		const playing = extra.isPlaying ?? !el.paused;
-		if (!document.hidden || hasExtra) {
-			vds.reportPlayback({ position, duration, isPlaying: playing, deviceId: myDeviceId }).catch(() => {});
+		const status = this.lastEngineStatus;
+		const loadedMatch = Boolean(status && this.loadedSlotId && status.slotId === this.loadedSlotId);
+		if (!document.hidden || hasExtra || extra.keepalive) {
+			vds.reportPlayback(
+				{
+					position,
+					duration,
+					isPlaying: playing,
+					deviceId: myDeviceId,
+					...(loadedMatch && status?.dbId ? { last_torrent_id: status.dbId } : {}),
+					...(loadedMatch && status?.filename ? { last_filename: status.filename } : {}),
+				},
+				{ keepalive: extra.keepalive },
+			).catch(() => {});
 		}
 		this.reportToEngine(position, duration, playing);
+	}
+
+	private flushPlaybackBeforeLeave() {
+		const status = this.lastEngineStatus;
+		const slotId = this.loadedSlotId;
+		if (!status || !slotId || status.slotId !== slotId || !status.dbId || !status.filename) return;
+		const el = this.audio.el;
+		const position = Number.isFinite(el.currentTime) ? el.currentTime : 0;
+		const duration = this.audio.duration;
+		if (position <= 0 && duration <= 0) return;
+		vds.reportPlayback(
+			{
+				position,
+				duration,
+				isPlaying: false,
+				deviceId: myDeviceId,
+				last_torrent_id: status.dbId,
+				last_filename: status.filename,
+			},
+			{ keepalive: true },
+		).catch(() => {});
 	}
 
 	/** Shares this device's playhead through the engine with the account's other devices. */
@@ -1489,6 +1647,10 @@ export class AppController {
 			console.warn("Audio element error", el.error);
 			this.audio.transitioning = false;
 			if (!this.wantPlaying) return;
+			if (!this.bridge) {
+				this.pausePlayback(false);
+				return;
+			}
 			if (this.recoverStream()) return;
 			store.set({ swarm: "danger", playLabel: null });
 			this.toast("Playback error — skipping to the next track", "error");
@@ -1553,6 +1715,7 @@ export class AppController {
 		document.addEventListener("visibilitychange", () => {
 			// Progress reports keep running while hidden: other devices follow this playhead.
 			if (document.hidden) {
+				this.flushPlaybackBeforeLeave();
 				this.stopPolling();
 			} else {
 				void this.refreshStatus();
@@ -1560,6 +1723,8 @@ export class AppController {
 			}
 			this.syncEngineStatsPolling();
 		});
+
+		window.addEventListener("pagehide", () => this.flushPlaybackBeforeLeave());
 
 		window.addEventListener("keydown", (e) => {
 			const tag = (document.activeElement as HTMLElement | null)?.tagName;
@@ -1620,7 +1785,106 @@ export class AppController {
 		else if (tab === "tabReleases") void this.loadReleases(true);
 		// Likes and history move "liked only" / "unheard" pools while the tuner is closed.
 		else if (tab === "tabConstructor" && previous !== tab) void this.refreshTunerPreview();
+		else if (tab === "tabEngine") void this.loadPairedEngines();
 		this.syncEngineStatsPolling();
+	}
+
+	// ==================== Headless engine pairing ====================
+
+	private checkPendingPairPrompt() {
+		let code: string | null = null;
+		try {
+			code = sessionStorage.getItem(PENDING_PAIR_KEY);
+		} catch {}
+		if (!code) return;
+		if (isGitHubUser(store.get().user)) {
+			try {
+				sessionStorage.removeItem(PENDING_PAIR_KEY);
+			} catch {}
+		}
+		void this.openPairModal(code);
+	}
+
+	async openPairModal(code: string) {
+		const clean = code.trim();
+		if (!clean) return;
+		store.set({ pairModal: { code: clean, deviceName: "", status: "loading" } });
+		try {
+			const info = await vds.getPairingInfo(clean);
+			store.set({ pairModal: { code: info.code, deviceName: info.deviceName, status: info.status } });
+		} catch (err) {
+			store.set({
+				pairModal: {
+					code: clean,
+					deviceName: "",
+					status: "error",
+					error: errorMessage(err),
+				},
+			});
+		}
+	}
+
+	closePairModal() {
+		try {
+			sessionStorage.removeItem(PENDING_PAIR_KEY);
+		} catch {}
+		store.set({ pairModal: null });
+	}
+
+	async approvePairing(name?: string) {
+		const modal = store.get().pairModal;
+		if (!modal || modal.busy) return;
+		store.set({ pairModal: { ...modal, busy: true, error: undefined } });
+		try {
+			const res = await vds.approvePairing(modal.code, name?.trim() || modal.deviceName);
+			try {
+				sessionStorage.removeItem(PENDING_PAIR_KEY);
+			} catch {}
+			store.set({ pairModal: { ...modal, deviceName: res.engine.name, status: "approved", busy: false } });
+			this.toast(`Linked ${res.engine.name} to your account`, "success");
+			void this.loadPairedEngines();
+			this.maybeStartRemote();
+		} catch (err) {
+			store.set({ pairModal: { ...modal, busy: false, error: errorMessage(err) } });
+		}
+	}
+
+	async denyPairing() {
+		const modal = store.get().pairModal;
+		if (!modal || modal.busy) return;
+		try {
+			await vds.denyPairing(modal.code);
+		} catch {}
+		this.closePairModal();
+		this.toast("Pairing request declined");
+	}
+
+	async loadPairedEngines() {
+		if (!isGitHubUser(store.get().user)) {
+			store.set({ pairedEngines: [] });
+			return;
+		}
+		try {
+			const res = await vds.listPairedEngines();
+			store.set({ pairedEngines: res.engines || [] });
+		} catch {}
+	}
+
+	async revokePairedEngine(id: number, name: string) {
+		const ok = await this.confirm({
+			title: "Unlink Engine?",
+			message: `Revoke access for "${name}"? It will disconnect immediately and require --pair again.`,
+			confirmLabel: "Revoke",
+			danger: true,
+		});
+		if (!ok) return;
+		try {
+			await vds.revokePairedEngine(id);
+			this.toast(`Revoked ${name}`, "info");
+			await this.loadPairedEngines();
+		} catch (err) {
+			this.toast(errorMessage(err), "error");
+		}
 	}
 
 	openDesktopPrompt() {

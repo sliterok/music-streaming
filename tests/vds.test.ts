@@ -12,7 +12,17 @@ import {
 	verifyUserSessionToken,
 } from "../src/server/signaling.ts";
 import type { FilterPreview, StationPreset } from "../src/shared/station-filter.ts";
-import type { ActiveFilterState, AuthMePayload, DemoStatus, UserProfile } from "../src/shared/types.ts";
+import type {
+	ActiveFilterState,
+	AuthMePayload,
+	DemoStatus,
+	PairedEngineInfo,
+	PairingInfoPayload,
+	PairingPollPayload,
+	PairingStartPayload,
+	UserProfile,
+	UserSettingsRow,
+} from "../src/shared/types.ts";
 
 const server = createVdsHttpServer();
 let base = "";
@@ -319,5 +329,129 @@ describe("stations", () => {
 		expect((await api(`/api/presets/${id}`, { method: "DELETE" })).status).toBe(200);
 		expect((await api(`/api/presets/${id}`, { method: "DELETE" })).status).toBe(404);
 		expect((await api<{ presets: StationPreset[] }>("/api/presets")).body.presets.map((p) => p.name)).toEqual(["Afternoon"]);
+	});
+
+	test("playback state persists last_release for restore on startup", async () => {
+		const releaseId = ids["Zeta Artist - Night Shift"] as number;
+		const saved = await api("/api/user/playback", {
+			body: {
+				last_torrent_id: releaseId,
+				last_filename: "02 - Night Shift.mp3",
+				position: 134.5,
+				duration: 330,
+				isPlaying: false,
+			},
+		});
+		expect(saved.status).toBe(200);
+
+		const settings = await api<UserSettingsRow>("/api/user/settings");
+		expect(settings.status).toBe(200);
+		expect(settings.body).toMatchObject({
+			last_torrent_id: releaseId,
+			last_filename: "02 - Night Shift.mp3",
+			playback_position: 134.5,
+			playback_duration: 330,
+			last_release: { id: releaseId, title: "Zeta Artist - Night Shift" },
+		});
+
+		// Banned/dead releases are not offered for restore.
+		db.prepare("UPDATE torrents SET status = 'dead' WHERE id = ?").run(releaseId);
+		const afterDead = await api<UserSettingsRow>("/api/user/settings");
+		expect(afterDead.body.last_release).toBeNull();
+		db.prepare("UPDATE torrents SET status = 'active' WHERE id = ?").run(releaseId);
+	});
+});
+
+describe("headless engine pairing", () => {
+	test("pairs a headless engine via one-time code, authenticates signaling, and revokes live", async () => {
+		const startRes = await fetch(`${base}/api/pair/start`, {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ deviceName: "ubuntu-box" }),
+		});
+		expect(startRes.status).toBe(200);
+		const started = (await startRes.json()) as PairingStartPayload;
+		expect(started.code).toMatch(/^[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+		expect(started.pairUrl).toContain(`?pair=${started.code}`);
+
+		const infoRes = await fetch(`${base}/api/pair/info?code=${encodeURIComponent(started.code)}`);
+		expect(infoRes.status).toBe(200);
+		expect((await infoRes.json()) as PairingInfoPayload).toMatchObject({
+			code: started.code,
+			deviceName: "ubuntu-box",
+			status: "pending",
+		});
+
+		// Guests cannot approve pairing.
+		const guestApprove = await fetch(`${base}/api/pair/approve`, {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ code: started.code }),
+		});
+		expect(guestApprove.status).toBe(401);
+
+		// Wrong poll secret cannot inspect or steal the pairing.
+		const badPoll = (await (
+			await fetch(`${base}/api/pair/poll?code=${encodeURIComponent(started.code)}&secret=wrong`)
+		).json()) as PairingPollPayload;
+		expect(badPoll.status).toBe("expired");
+
+		const account = await devLogin("headless-owner");
+		const approveRes = await fetch(`${base}/api/pair/approve`, {
+			method: "POST",
+			headers: { "Content-Type": "application/json", Cookie: account.cookie },
+			body: JSON.stringify({ code: started.code, name: "Home Ubuntu" }),
+		});
+		expect(approveRes.status).toBe(200);
+
+		const polled = (await (
+			await fetch(`${base}/api/pair/poll?code=${encodeURIComponent(started.code)}&secret=${encodeURIComponent(started.pollSecret)}`)
+		).json()) as PairingPollPayload;
+		expect(polled.status).toBe("approved");
+		if (polled.status !== "approved") throw new Error("expected approved");
+		expect(polled.engineToken.startsWith("tre_")).toBe(true);
+		expect(polled.deviceName).toBe("Home Ubuntu");
+
+		// Second poll cannot replay the one-time token delivery.
+		const replay = (await (
+			await fetch(`${base}/api/pair/poll?code=${encodeURIComponent(started.code)}&secret=${encodeURIComponent(started.pollSecret)}`)
+		).json()) as PairingPollPayload;
+		expect(replay.status).toBe("expired");
+
+		// Engine token authenticates ICE servers and Master WebSocket signaling.
+		const iceRes = await fetch(`${base}/api/rtc/ice-servers`, {
+			headers: { Authorization: `Bearer ${polled.engineToken}` },
+		});
+		expect(iceRes.status).toBe(200);
+
+		const ws = new WebSocket(`${base.replace("http", "ws")}/api/signal?role=master&device=Home%20Ubuntu`, {
+			headers: { Authorization: `Bearer ${polled.engineToken}` },
+		} as never);
+		await new Promise<void>((resolve, reject) => {
+			ws.onopen = () => resolve();
+			ws.onerror = () => reject(new Error("master ws failed"));
+		});
+
+		const listRes = await fetch(`${base}/api/engines`, { headers: { Cookie: account.cookie } });
+		const listed = (await listRes.json()) as { engines: PairedEngineInfo[] };
+		const found = listed.engines.find((e) => e.id === polled.engineId);
+		expect(found).toMatchObject({ id: polled.engineId, name: "Home Ubuntu", online: true });
+
+		// Revoking the paired engine immediately disconnects its live signaling socket.
+		const closedCode = new Promise<number>((resolve) => {
+			ws.onclose = (ev) => resolve(ev.code);
+		});
+		const revokeRes = await fetch(`${base}/api/engines/${polled.engineId}`, {
+			method: "DELETE",
+			headers: { Cookie: account.cookie },
+		});
+		expect(revokeRes.status).toBe(200);
+		expect(await closedCode).toBe(4002);
+
+		// Revoked token is rejected on subsequent API calls.
+		const afterRevoke = await fetch(`${base}/api/rtc/ice-servers`, {
+			headers: { Authorization: `Bearer ${polled.engineToken}` },
+		});
+		expect(afterRevoke.status).toBe(401);
 	});
 });

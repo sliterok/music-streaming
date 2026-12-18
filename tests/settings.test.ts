@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
+import { clearSavedEngineAuth, loadSavedEngineAuth, saveEngineAuth } from "../src/engine/engine-auth.ts";
 import {
 	MAX_SEED_BYTES,
 	MAX_SEED_FILES,
@@ -38,5 +39,28 @@ describe("seeding settings", () => {
 		fs.mkdirSync(path.dirname(file), { recursive: true });
 		fs.writeFileSync(file, "{not json");
 		expect(new SettingsStore(file).get().seeding).toEqual(DEFAULT_SEEDING_CONFIG);
+	});
+
+	test("paired headless engine tokens persist per VDS origin and clear cleanly", () => {
+		const file = path.join(process.env.TEST_TMP_DIR || ".", "settings", "engine-auth.json");
+		saveEngineAuth(
+			{
+				vdsUrl: "https://radio.example.com",
+				token: "tre_abcdefghijklmnopqrstuvwxyz0123456789",
+				engineId: 7,
+				deviceName: "Home Linux",
+				userName: "alice",
+				pairedAt: 1700000000000,
+			},
+			file,
+		);
+		expect(loadSavedEngineAuth("https://radio.example.com/", file)).toMatchObject({
+			engineId: 7,
+			deviceName: "Home Linux",
+			userName: "alice",
+		});
+		expect(loadSavedEngineAuth("https://other.example.com", file)).toBeNull();
+		expect(clearSavedEngineAuth(file)).toBe(true);
+		expect(loadSavedEngineAuth("https://radio.example.com", file)).toBeNull();
 	});
 });

@@ -155,8 +155,11 @@ pnpm desktop:dev                                       # development run
 `VDS_URL` is baked into the build; at runtime `VDS_URL`/`APP_URL` override it.
 Engine preferences (seeding) are stored in the app's user-data folder.
 
-Without the desktop shell, `pnpm start:local [VDS_URL]` runs the same engine under Bun and
-prints a browser URL that connects the web UI to it.
+Without the desktop shell, `pnpm start:local [VDS_URL]` runs the same engine under Bun (or
+`node src/engine/local-server.ts [VDS_URL]` under Node ≥ 22.18). On a headless Linux box, run
+`pnpm start:local https://radio.example.com --pair` once, open the printed link on your phone
+or laptop to approve it, and future starts reconnect automatically as your account's Master
+(`--unpair` or the **Engine** tab revokes it).
 
 Opening the app in a regular browser via *Open in Browser* makes a public site talk to
 `127.0.0.1`. Recent Chromium versions may ask you to allow local network access.

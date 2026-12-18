@@ -467,6 +467,59 @@ function DemoView() {
 	);
 }
 
+function PairedEnginesCard() {
+	const s = useApp((st) => ({ user: st.user, engines: st.pairedEngines }));
+	if (!isGitHubUser(s.user)) return null;
+	const origin = window.location.origin;
+	return (
+		<div class="surface-card engine-card">
+			<div class="engine-card-head">
+				<div>
+					<h3 class="engine-card-title">Headless Engines</h3>
+					<p class="engine-card-sub">Linux / server instances paired to your GitHub account</p>
+				</div>
+				<span class="engine-badge muted">{s.engines.length} linked</span>
+			</div>
+			<p class="engine-note">
+				Run <code>pnpm start:local {origin} --pair</code> on a headless machine and open the printed link here to stream from it without
+				logging in on that machine.
+			</p>
+			<div class="engine-list">
+				{s.engines.length === 0 ? (
+					<div class="empty-state" style={{ padding: "0.9rem" }}>
+						No headless engines paired yet.
+					</div>
+				) : (
+					s.engines.map((eng) => (
+						<div class="engine-row" key={eng.id}>
+							<div class="engine-row-icon">
+								<DeviceIcon width={16} height={16} />
+							</div>
+							<div class="engine-row-main">
+								<div class="engine-row-title">
+									<span>{eng.name}</span>
+									{eng.online && <span class="role-badge seeding">Online</span>}
+								</div>
+								<div class="engine-row-sub">
+									Linked {formatTimeAgo(eng.created_at)}
+									{eng.last_used_at ? ` · active ${formatTimeAgo(eng.last_used_at)}` : ""}
+								</div>
+							</div>
+							<button
+								type="button"
+								class="btn btn-xs btn-danger"
+								onClick={() => void app.revokePairedEngine(eng.id, eng.name)}
+							>
+								Revoke
+							</button>
+						</div>
+					))
+				)}
+			</div>
+		</div>
+	);
+}
+
 function SignalPathCard() {
 	return (
 		<div class="surface-card engine-card">
@@ -544,6 +597,7 @@ export function EngineTab({ active }: { active: boolean }) {
 			</div>
 			<div class="engine-stack">
 				{mode === "local" ? <MasterView /> : mode === "slave" ? <SlaveView /> : <DemoView />}
+				<PairedEnginesCard />
 				<SignalPathCard />
 			</div>
 		</section>

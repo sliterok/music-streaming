@@ -1,4 +1,4 @@
-import { useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import { app } from "../app-controller.ts";
 import { isGitHubUser } from "../state/app-state.ts";
@@ -250,6 +250,109 @@ export function AuthModal() {
 		<Modal open={s.open} onClose={close}>
 			<ModalHeader title="Account & Multi-Device Sync" onClose={close} />
 			<div>{s.signedIn ? <SignedInBody /> : <GuestBody />}</div>
+		</Modal>
+	);
+}
+
+export function PairEngineModal() {
+	const s = useApp((st) => ({ modal: st.pairModal, user: st.user }));
+	const modal = s.modal;
+	const signedIn = isGitHubUser(s.user);
+	const [name, setName] = useState("");
+
+	useEffect(() => {
+		if (modal?.deviceName) setName(modal.deviceName);
+	}, [modal?.code, modal?.deviceName]);
+
+	const close = () => app.closePairModal();
+	return (
+		<Modal open={Boolean(modal)} onClose={close} maxWidth="440px">
+			<ModalHeader title="Link Headless Engine" onClose={close} />
+			{!modal ? null : modal.status === "loading" ? (
+				<p style={{ fontSize: "0.86rem", color: "var(--text-secondary)", margin: "0 0 1rem 0" }}>
+					Checking pairing request <code>{modal.code}</code>…
+				</p>
+			) : modal.status === "approved" ? (
+				<>
+					<p style={{ fontSize: "0.86rem", color: "var(--text-secondary)", margin: "0 0 1rem 0", lineHeight: 1.55 }}>
+						<strong style={{ color: "#fff" }}>{modal.deviceName}</strong> is now linked to your account. It will connect
+						automatically and stream to your phone or browser whenever it is running.
+					</p>
+					<div style={{ display: "flex", justifyContent: "flex-end" }}>
+						<button type="button" class="btn btn-sm btn-primary" onClick={close}>
+							Done
+						</button>
+					</div>
+				</>
+			) : modal.status === "pending" ? (
+				<>
+					<p style={{ fontSize: "0.86rem", color: "var(--text-secondary)", margin: "0 0 0.85rem 0", lineHeight: 1.55 }}>
+						Approve this headless engine to stream BitTorrent audio for your account over WebRTC.
+					</p>
+					<div class="oauth-box" style={{ marginBottom: "0.9rem" }}>
+						<div style={{ fontSize: "0.74rem", color: "var(--text-muted)", marginBottom: "0.25rem" }}>Pairing code</div>
+						<div style={{ fontFamily: "var(--font-mono)", fontSize: "1.1rem", fontWeight: 700, color: "#fff", letterSpacing: "0.08em" }}>
+							{modal.code}
+						</div>
+					</div>
+					{signedIn ? (
+						<>
+							<label style={{ display: "block", fontSize: "0.78rem", color: "var(--text-muted)", marginBottom: "0.35rem" }}>
+								Engine name
+							</label>
+							<input
+								type="text"
+								value={name}
+								maxLength={80}
+								placeholder="Home Linux Box"
+								onInput={(e) => setName(e.currentTarget.value)}
+								style={{ width: "100%", marginBottom: "0.85rem" }}
+							/>
+							{modal.error && (
+								<p style={{ fontSize: "0.8rem", color: "var(--danger, #f87171)", margin: "0 0 0.75rem 0" }}>{modal.error}</p>
+							)}
+							<div style={{ display: "flex", justifyContent: "flex-end", gap: "0.5rem" }}>
+								<button type="button" class="btn btn-sm" disabled={modal.busy} onClick={() => void app.denyPairing()}>
+									Decline
+								</button>
+								<button
+									type="button"
+									class="btn btn-sm btn-primary"
+									disabled={modal.busy}
+									onClick={() => void app.approvePairing(name)}
+								>
+									{modal.busy ? "Linking..." : "Link Engine"}
+								</button>
+							</div>
+						</>
+					) : (
+						<>
+							<p style={{ fontSize: "0.84rem", color: "var(--text-secondary)", margin: "0 0 0.9rem 0" }}>
+								Sign in with GitHub first to link this engine to your account.
+							</p>
+							<div style={{ display: "flex", justifyContent: "flex-end", gap: "0.5rem" }}>
+								<button type="button" class="btn btn-sm" onClick={close}>
+									Cancel
+								</button>
+								<button type="button" class="btn btn-sm btn-primary" onClick={() => void app.openAuthModal()}>
+									Sign in with GitHub
+								</button>
+							</div>
+						</>
+					)}
+				</>
+			) : (
+				<>
+					<p style={{ fontSize: "0.86rem", color: "var(--text-secondary)", margin: "0 0 1rem 0", lineHeight: 1.55 }}>
+						{modal.error || "This pairing link has expired or was already used. Run the CLI with --pair again to get a new link."}
+					</p>
+					<div style={{ display: "flex", justifyContent: "flex-end" }}>
+						<button type="button" class="btn btn-sm" onClick={close}>
+							Close
+						</button>
+					</div>
+				</>
+			)}
 		</Modal>
 	);
 }

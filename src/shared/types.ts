@@ -103,6 +103,8 @@ export interface UserSettingsRow {
 	active_device_id: string | null;
 	last_torrent_id: number | null;
 	last_filename: string | null;
+	/** Resolved catalog row for `last_torrent_id` when active, so clients can restore on boot. */
+	last_release?: ReleaseItem | null;
 	updated_at?: number;
 }
 
@@ -181,6 +183,33 @@ export interface AuthMePayload {
 	user: UserProfile | null;
 	masterOnline: boolean;
 }
+
+export interface PairedEngineInfo {
+	id: number;
+	name: string;
+	created_at: number;
+	last_used_at: number | null;
+	online?: boolean;
+}
+
+export interface PairingStartPayload {
+	code: string;
+	pollSecret: string;
+	pairUrl: string;
+	expiresAt: number;
+}
+
+export interface PairingInfoPayload {
+	code: string;
+	deviceName: string;
+	status: "pending" | "approved" | "denied" | "expired";
+	expiresAt: number;
+}
+
+export type PairingPollPayload =
+	| { status: "pending"; expiresAt: number }
+	| { status: "approved"; engineToken: string; engineId: number; deviceName: string; userName: string }
+	| { status: "denied" | "expired" };
 
 // ==================== Local engine ====================
 
