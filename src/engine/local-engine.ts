@@ -99,6 +99,19 @@ export interface LocalEngineOptions {
 	client?: WebTorrent;
 }
 
+/**
+ * Whether WebTorrent can safely enable uTP (`utp-native`).
+ * Bun's POSIX N-API layer does not implement libuv's `uv_udp_init` yet
+ * (oven-sh/bun#18546), causing an immediate abort when `utp-native` opens a
+ * UDP socket on Linux/macOS. TCP, DHT, PEX and trackers remain enabled.
+ */
+export function supportsNativeUtp(
+	platform: NodeJS.Platform = process.platform,
+	isBun = typeof Bun !== "undefined",
+): boolean {
+	return !isBun || platform === "win32";
+}
+
 function toNullableInt(value: unknown): number | null {
 	if (value === null || value === undefined || value === "") return null;
 	const num = parseInt(String(value), 10);
@@ -196,6 +209,7 @@ export class LocalP2PEngine {
 				torrentPort: 0,
 				dhtPort: 0,
 				dht: true,
+				utp: supportsNativeUtp(),
 			});
 
 		this.client.on("error", (err: Error) => {

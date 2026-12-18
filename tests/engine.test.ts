@@ -6,7 +6,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import MemoryChunkStore from "memory-chunk-store";
 import WebTorrent, { type Torrent, type TorrentFile } from "webtorrent";
-import { LocalP2PEngine } from "../src/engine/local-engine.ts";
+import { LocalP2PEngine, supportsNativeUtp } from "../src/engine/local-engine.ts";
 import { SettingsStore } from "../src/engine/settings-store.ts";
 import type { EngineStatus, ReleaseRef } from "../src/shared/types.ts";
 
@@ -164,5 +164,29 @@ describe("local engine", () => {
 		selectFile(torrent, file("track.mp3", 20 * 1024 * 1024), "head");
 		selectFile(torrent, file("mix.mp3", 300 * 1024 * 1024), "full");
 		expect(selectWhole).toEqual(["track.mp3", "mix.mp3"]);
+	});
+
+	test("disables native uTP on POSIX under Bun to avoid unsupported uv_udp_init", async () => {
+		expect(supportsNativeUtp("linux", true)).toBe(false);
+		expect(supportsNativeUtp("darwin", true)).toBe(false);
+		expect(supportsNativeUtp("win32", true)).toBe(true);
+		expect(supportsNativeUtp("linux", false)).toBe(true);
+		expect(supportsNativeUtp("darwin", false)).toBe(true);
+
+		const probe = new WebTorrent({
+			dht: false,
+			tracker: false,
+			lsd: false,
+			natUpnp: false,
+			natPmp: false,
+			webSeeds: false,
+			utp: supportsNativeUtp(),
+			torrentPort: 0,
+		} as never);
+		await new Promise<void>((resolve) => {
+			if ((probe as unknown as { listening?: boolean }).listening) resolve();
+			else probe.once("listening", () => resolve());
+		});
+		await new Promise<void>((resolve) => probe.destroy(() => resolve()));
 	});
 });
