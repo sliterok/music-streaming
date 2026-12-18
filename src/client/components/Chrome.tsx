@@ -166,8 +166,11 @@ export function MobileTopbar() {
 		swarm: st.swarm,
 		peers: st.status?.peers ?? 0,
 		user: st.user,
+		pwaInstall: st.pwaInstall,
+		embedded: st.embedded,
 	}));
 	const signedIn = isGitHubUser(s.user);
+	const canInstall = !s.embedded && s.pwaInstall === "prompt";
 	return (
 		<header class="mobile-topbar">
 			<div class="brand" style={{ padding: 0 }}>
@@ -179,6 +182,11 @@ export function MobileTopbar() {
 				</span>
 			</div>
 			<div style={{ display: "flex", alignItems: "center", gap: "0.45rem" }}>
+				{canInstall && (
+					<button type="button" class="btn btn-xs btn-primary" onClick={() => void app.installPwa()}>
+						Install
+					</button>
+				)}
 				<button type="button" class="btn btn-xs" title="Engine" onClick={() => app.switchTab("tabEngine")}>
 					<i class={dotClass(s.mode === "demo" ? "buffering" : s.swarm)} />
 					<span>{s.mode === "slave" ? "Remote" : s.peers}</span>

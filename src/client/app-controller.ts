@@ -34,6 +34,7 @@ import type { EngineBridge } from "./bridge/types.ts";
 import { copyText } from "./lib/clipboard.ts";
 import { isMobileScreen, myDeviceId, myDeviceName } from "./lib/device.ts";
 import { computeHueFromString, formatYearRange } from "./lib/format.ts";
+import { initPwaInstall, registerPwaServiceWorker, triggerPwaInstall } from "./lib/pwa.ts";
 import { canNarrow, decadesOf, toggleDecade } from "./lib/tuner.ts";
 import {
 	DEFAULT_RELEASE_URL,
@@ -295,6 +296,10 @@ export class AppController {
 				this.local = local;
 				this.bridge = local;
 				store.set({ embedded: local.embedded });
+			}
+			if (!local?.embedded) {
+				registerPwaServiceWorker();
+				initPwaInstall((pwaInstall) => store.set({ pwaInstall }));
 			}
 			this.updateMode();
 			this.checkUrlAuthParams();
@@ -1893,6 +1898,21 @@ export class AppController {
 
 	closeDesktopPrompt() {
 		store.set({ desktopPromptOpen: false });
+	}
+
+	async installPwa() {
+		const state = store.get().pwaInstall;
+		if (state === "ios-manual") {
+			this.toast("In Safari, tap Share → Add to Home Screen", "info");
+			return;
+		}
+		const outcome = await triggerPwaInstall();
+		if (outcome === "accepted") {
+			store.set({ pwaInstall: "installed" });
+			this.toast("Torrent Radio installed on your device", "success");
+		} else if (outcome === "dismissed") {
+			store.set({ pwaInstall: "unsupported" });
+		}
 	}
 
 	// ==================== Current release drawer ====================

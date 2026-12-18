@@ -467,6 +467,37 @@ function DemoView() {
 	);
 }
 
+function PwaInstallCard() {
+	const s = useApp((st) => ({ pwa: st.pwaInstall, embedded: st.embedded }));
+	if (s.embedded || (s.pwa !== "prompt" && s.pwa !== "ios-manual")) return null;
+	return (
+		<div class="surface-card engine-card">
+			<div class="engine-card-head">
+				<div>
+					<h3 class="engine-card-title">Install Mobile App</h3>
+					<p class="engine-card-sub">Run Torrent Radio full-screen from your home screen</p>
+				</div>
+				<span class="engine-badge ok">PWA</span>
+			</div>
+			{s.pwa === "prompt" ? (
+				<div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.75rem", flexWrap: "wrap" }}>
+					<p class="engine-note" style={{ margin: 0 }}>
+						Install Torrent Radio as an app for full-screen playback and quick launch.
+					</p>
+					<button type="button" class="btn btn-sm btn-primary" onClick={() => void app.installPwa()}>
+						Install App
+					</button>
+				</div>
+			) : (
+				<p class="engine-note" style={{ margin: 0 }}>
+					On iPhone / iPad, tap Safari's <strong>Share</strong> button and choose <strong>Add to Home Screen</strong> to install Torrent
+					Radio as a full-screen app.
+				</p>
+			)}
+		</div>
+	);
+}
+
 function PairedEnginesCard() {
 	const s = useApp((st) => ({ user: st.user, engines: st.pairedEngines }));
 	if (!isGitHubUser(s.user)) return null;
@@ -597,6 +628,7 @@ export function EngineTab({ active }: { active: boolean }) {
 			</div>
 			<div class="engine-stack">
 				{mode === "local" ? <MasterView /> : mode === "slave" ? <SlaveView /> : <DemoView />}
+				<PwaInstallCard />
 				<PairedEnginesCard />
 				<SignalPathCard />
 			</div>

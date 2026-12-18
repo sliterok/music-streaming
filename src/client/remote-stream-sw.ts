@@ -42,6 +42,15 @@ interface ServiceWorkerScopeLike {
 const sw = self as unknown as ServiceWorkerScopeLike;
 
 const PATH_PREFIX = "/__remote-stream/";
+const CACHE_NAME = "torrent-radio-shell-v1";
+const PRECACHE_URLS = [
+	"/",
+	"/manifest.webmanifest",
+	"/icon-192.png",
+	"/icon-512.png",
+	"/apple-touch-icon.png",
+	"/favicon.png",
+];
 /** How long the page may take to look the track up on the desktop. */
 const OPEN_TIMEOUT_MS = 45_000;
 
@@ -60,11 +69,31 @@ type OpenResult =
 	| { kind: "error"; status: number };
 
 sw.addEventListener("install", (event) => {
-	event.waitUntil(sw.skipWaiting());
+	event.waitUntil(
+		(async () => {
+			try {
+				const cache = await caches.open(CACHE_NAME);
+				await Promise.allSettled(PRECACHE_URLS.map((url) => cache.add(url)));
+			} catch {}
+			await sw.skipWaiting();
+		})(),
+	);
 });
 
 sw.addEventListener("activate", (event) => {
-	event.waitUntil(sw.clients.claim());
+	event.waitUntil(
+		(async () => {
+			try {
+				const keys = await caches.keys();
+				await Promise.all(
+					keys
+						.filter((key) => key.startsWith("torrent-radio-shell-") && key !== CACHE_NAME)
+						.map((key) => caches.delete(key)),
+				);
+			} catch {}
+			await sw.clients.claim();
+		})(),
+	);
 });
 
 // A hard reload bypasses the worker; the page asks to be taken over again.
@@ -72,10 +101,81 @@ sw.addEventListener("message", (event) => {
 	if ((event.data as { type?: string } | null)?.type === "remote-stream:claim") void sw.clients.claim();
 });
 
+function isStaticShellAsset(pathname: string): boolean {
+	return (
+		pathname === "/manifest.webmanifest" ||
+		pathname === "/favicon.png" ||
+		pathname === "/apple-touch-icon.png" ||
+		pathname === "/icon-192.png" ||
+		pathname === "/icon-512.png" ||
+		pathname === "/icon-maskable-192.png" ||
+		pathname === "/icon-maskable-512.png"
+	);
+}
+
+async function networkFirstNavigation(request: Request, url: URL): Promise<Response> {
+	try {
+		const fresh = await fetch(request);
+		if (fresh.ok && url.pathname === "/" && url.search === "") {
+			const cache = await caches.open(CACHE_NAME);
+			void cache.put("/", fresh.clone()).catch(() => {});
+		}
+		return fresh;
+	} catch {
+		const cached = await caches.match("/");
+		if (cached) return cached;
+		return new Response("Offline — reconnect to load Torrent Radio.", {
+			status: 503,
+			headers: { "Content-Type": "text/plain; charset=utf-8" },
+		});
+	}
+}
+
+async function cacheFirstAsset(request: Request): Promise<Response> {
+	const cached = await caches.match(request);
+	if (cached) return cached;
+	const fresh = await fetch(request);
+	if (fresh.ok) {
+		const cache = await caches.open(CACHE_NAME);
+		void cache.put(request, fresh.clone()).catch(() => {});
+	}
+	return fresh;
+}
+
+async function staleWhileRevalidate(request: Request): Promise<Response> {
+	const cached = await caches.match(request);
+	const network = fetch(request)
+		.then(async (fresh) => {
+			if (fresh.ok) {
+				const cache = await caches.open(CACHE_NAME);
+				await cache.put(request, fresh.clone()).catch(() => {});
+			}
+			return fresh;
+		})
+		.catch(() => cached ?? new Response(null, { status: 503 }));
+	return cached ?? network;
+}
+
 sw.addEventListener("fetch", (event) => {
-	const url = new URL(event.request.url);
-	if (url.origin !== sw.location.origin || !url.pathname.startsWith(PATH_PREFIX)) return;
-	event.respondWith(serve(event, url));
+	const request = event.request;
+	if (request.method !== "GET") return;
+	const url = new URL(request.url);
+	if (url.origin !== sw.location.origin) return;
+
+	if (url.pathname.startsWith(PATH_PREFIX)) {
+		event.respondWith(serve(event, url));
+		return;
+	}
+	// Never intercept API, OAuth, or signaling requests.
+	if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/auth")) return;
+
+	if (request.mode === "navigate") {
+		event.respondWith(networkFirstNavigation(request, url));
+	} else if (url.pathname.startsWith("/assets/")) {
+		event.respondWith(cacheFirstAsset(request));
+	} else if (isStaticShellAsset(url.pathname)) {
+		event.respondWith(staleWhileRevalidate(request));
+	}
 });
 
 function parseRange(header: string | null): { start: number | null; end: number | null; suffix: number | null } | "invalid" | null {

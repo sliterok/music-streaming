@@ -25,6 +25,7 @@ import type {
 	ShuffleMode,
 	UserProfile,
 } from "../../shared/types.ts";
+import type { PwaInstallState } from "../lib/pwa.ts";
 import type { RemoteLinkSnapshot } from "../bridge/slave-bridge.ts";
 import { Store } from "./store.ts";
 
@@ -98,6 +99,7 @@ export interface AppState {
 	mode: AppMode;
 	/** Running inside the Electrobun desktop WebView. */
 	embedded: boolean;
+	pwaInstall: PwaInstallState;
 	releaseDownloadUrl: string;
 	config: PublicAppConfig | null;
 	user: UserProfile | null;
@@ -167,6 +169,7 @@ export const store = new Store<AppState>({
 	activeTab: "tabPlayer",
 	mode: "demo",
 	embedded: false,
+	pwaInstall: "unsupported",
 	releaseDownloadUrl: DEFAULT_RELEASE_URL,
 	config: null,
 	user: null,

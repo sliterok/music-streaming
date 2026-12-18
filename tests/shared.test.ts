@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import fs from "node:fs";
+import path from "node:path";
 import { formatTrayStats, formatTrayTooltip } from "../src/bun/tray-format.ts";
 import { escapeWinMenuLabel, prepareWinTrayMenu } from "../src/bun/win-tray-menu.ts";
 import { formatBytes, formatRate, formatTime, formatYearRange } from "../src/client/lib/format.ts";
@@ -275,5 +277,25 @@ describe("client helpers", () => {
 		expect(calls).toBe(1);
 		expect(shallowEqual({ x: 1, y: "z" }, { x: 1, y: "z" })).toBe(true);
 		expect(shallowEqual({ x: 1 }, { x: 2 })).toBe(false);
+	});
+
+	test("PWA manifest is valid and all declared icons exist", () => {
+		const publicDir = path.resolve("src/client/public");
+		const manifest = JSON.parse(fs.readFileSync(path.join(publicDir, "manifest.webmanifest"), "utf8")) as {
+			name: string;
+			start_url: string;
+			display: string;
+			icons: Array<{ src: string; sizes: string; purpose?: string }>;
+		};
+		expect(manifest.name).toBe("Torrent Radio");
+		expect(manifest.start_url).toBe("/");
+		expect(manifest.display).toBe("standalone");
+		expect(manifest.icons.some((i) => i.sizes === "192x192" && i.purpose === "any")).toBe(true);
+		expect(manifest.icons.some((i) => i.sizes === "512x512" && i.purpose === "maskable")).toBe(true);
+		for (const icon of manifest.icons) {
+			const rel = icon.src.replace(/^\/+/, "");
+			expect(fs.existsSync(path.join(publicDir, rel))).toBe(true);
+		}
+		expect(fs.existsSync(path.join(publicDir, "apple-touch-icon.png"))).toBe(true);
 	});
 });
